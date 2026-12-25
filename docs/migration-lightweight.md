@@ -11,7 +11,7 @@ You do not have to migrate. Old notes stay readable, old wikilinks keep working,
 | Default flow | Source review, then Concept draft, then owner review of each claim | `ingest`, `query`, `file-answer`, and `lint`; the owner reviews exceptions only |
 | Agent instructions | `AGENTS.md` | `CLAUDE.md` for the default flow; `AGENTS.md` for safety rules and strict mode |
 | Working layer | `Knowledge/` Concepts | `Wiki/sources`, `Wiki/entities`, `Wiki/concepts`, `Wiki/synthesis` |
-| Navigation | MOCs | `index.md` first; MOCs still work |
+| Navigation | MOCs | Recall search first; `index.md` and MOCs still work for browsing |
 | History | Git only | `log.md` plus Git |
 | Validator | One mode with every check | `--mode daily` (default) and `--mode strict` |
 | `Sources/` | Full Source schema required | Raw evidence; any Markdown file passes daily mode |

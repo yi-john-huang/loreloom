@@ -1,0 +1,4 @@
+interface:
+  display_name: "Recall"
+  short_description: "Find pages and handoffs by search"
+  default_prompt: "Use $recall to find the Wiki pages and handoffs that relate to my topic, without changing any file."

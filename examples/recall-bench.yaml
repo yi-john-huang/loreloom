@@ -1,0 +1,38 @@
+# Synthetic questions for `loreloom recall bench`.
+#
+# Each entry holds a question and one or more expected paths. The paths belong to
+# the generated test vault (`make_bench_vault` in tests/vault_fixtures.py), not to
+# this repository. Copy the format to test recall on your own vault, and keep a
+# file with real questions in your private vault.
+- question: 上次去京都住哪一間旅館？
+  expected: ["Wiki/entities/山行旅館.md"]
+- question: 京都三天怎麼安排交通
+  expected: ["Wiki/synthesis/京都三日行程.md"]
+- question: 咖啡喝起來很苦，水溫要調低嗎
+  expected: ["Wiki/concepts/手沖咖啡水溫.md"]
+- question: why is my espresso sour
+  expected: ["Wiki/concepts/Espresso grind size.md"]
+- question: grey liquid on my sourdough
+  expected: ["Wiki/concepts/Sourdough starter care.md"]
+- question: 麵團沒有膨脹是不是酵母的問題
+  expected: ["Wiki/concepts/麵包發酵失敗的原因.md"]
+- question: Obsidian 設定同步衝突
+  expected: ["Wiki/concepts/Obsidian 外掛同步.md"]
+- question: how do I work on two branches at once
+  expected: ["Wiki/concepts/Git worktree.md"]
+- question: 睡前看螢幕會睡不好嗎
+  expected: ["Wiki/concepts/睡眠與光線.md"]
+- question: where should I keep money for unexpected costs
+  expected: ["Wiki/concepts/Emergency fund.md"]
+- question: 市場下跌時要不要停止定期定額
+  expected: ["Wiki/sources/指數型基金入門.md"]
+- question: 温泉宿にタオルは必要？
+  expected: ["Wiki/entities/箱根の温泉宿.md"]
+- question: 謙譲語はいつ使う
+  expected: ["Wiki/concepts/日本語の敬語.md"]
+- question: 暗い場所で写真を撮る設定
+  expected: ["Wiki/concepts/カメラの露出.md"]
+- question: can I run again after knee pain
+  expected: ["Wiki/sources/Knee pain and running.md"]
+- question: parser empty table next step
+  expected: ["Handoffs/projects/demo/parser.md"]

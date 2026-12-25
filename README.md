@@ -13,7 +13,7 @@ The framework treats Markdown as the durable source format and separates raw evi
 - **Life-domain personal notes.** Learning, health, travel, food, hobbies, personal finance, and similar subjects.
 - **Not for company or work-confidential data.** Keep employer, client, and other confidential work material out of the vault.
 - **Not multi-user collaboration.** There are no shared roles, no concurrent editors, and no multi-reviewer workflow.
-- **No vector database or RAG in this phase.** Agents find pages through `index.md`, wikilinks, and ordinary file search.
+- **No vector database or RAG in this phase.** Agents find pages with a local ranked search (`recall`), wikilinks, and ordinary file search. The search handles Chinese, Japanese, and English, and it works offline.
 - **Strict mode is optional.** Turn it on only when a vault needs high governance: signed review, Asset hashes, and claim checks.
 
 ## Lightweight flow (default)
@@ -24,7 +24,7 @@ The default flow is agent-first. The agent does the bookkeeping and the owner re
 Source (file in Sources/ or Assets/, URL, pasted text, Inbox capture)
                          |
                          v
-        ingest: read index.md, then write Wiki pages
+        ingest: recall search, then write Wiki pages
                          |
                          v
      auto-accept rule (scripts/ingest_gate.py)
@@ -45,12 +45,13 @@ Source (file in Sources/ or Assets/, URL, pasted text, Inbox capture)
 
 | Action | Ask the agent | What happens |
 |---|---|---|
-| Ingest | "ingest `Sources/My article.md`" | The agent reads `index.md`, writes or updates pages in `Wiki/sources/`, `Wiki/entities/`, and `Wiki/concepts/`, applies the auto-accept rule, and updates `index.md` and `log.md`. |
-| Query | "what do I know about …?" | The agent reads `index.md` first, answers with wikilink citations, and offers to file the answer. |
+| Recall | "find my notes about …" | The agent runs `scripts/loreloom.py recall search` and lists the matching pages and handoffs. It changes nothing. |
+| Ingest | "ingest `Sources/My article.md`" | The agent searches for related pages, writes or updates pages in `Wiki/sources/`, `Wiki/entities/`, and `Wiki/concepts/`, applies the auto-accept rule, and updates `index.md` and `log.md`. |
+| Query | "what do I know about …?" | The agent searches with `recall` first, reads only the matching pages, answers with wikilink citations, and offers to file the answer. |
 | File answer | "file it" | The agent saves the answer as one page in `Wiki/synthesis/` and links it from related pages. |
 | Lint | "lint the wiki" | The agent reports orphan pages, broken links, stale pages, contradictions, low-confidence pages, and the review backlog. It changes nothing without approval. |
 
-The full rules are in [CLAUDE.md](CLAUDE.md). The four skills are in `.agents/skills/ingest`, `query`, `file-answer`, and `lint`. Agents write Wiki prose in the plain style of the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). Install it with `npx -y sdd-mcp-server@latest setup-global`.
+The full rules are in [CLAUDE.md](CLAUDE.md). The five skills are in `.agents/skills/recall`, `ingest`, `query`, `file-answer`, and `lint`. Agents write Wiki prose in the plain style of the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). Install it with `npx -y sdd-mcp-server@latest setup-global`.
 
 ### Lightweight flow or strict mode?
 
@@ -61,7 +62,7 @@ The full rules are in [CLAUDE.md](CLAUDE.md). The four skills are in `.agents/sk
 | Working layer | `Wiki/sources`, `entities`, `concepts`, `synthesis` | `Knowledge/` Concepts and generated `type: wiki` pages |
 | `Sources/` | Raw evidence; any Markdown file is accepted and agents never change it | Full Source frontmatter, capture fidelity, Asset hashes, and owner review state |
 | Validation | `validate_vault.py --mode daily` | `validate_vault.py --mode strict` |
-| Extras | `index.md`, `log.md`, `scripts/ingest_gate.py`, `scripts/lint_wiki.py` | `validate_change.py`, signed `source_review`, approval receipts, optional multi-agent execution |
+| Extras | `scripts/loreloom.py recall`, `index.md`, `log.md`, `scripts/ingest_gate.py`, `scripts/lint_wiki.py` | `validate_change.py`, signed `source_review`, approval receipts, optional multi-agent execution |
 
 Use strict mode when you publish a vault, when you depend on exact provenance, or before an important decision. Both modes read the same files, so you can run the strict validator on a lightweight vault at any time to see what it would require. To move old `Knowledge/` notes, see [Migrating to the lightweight flow](docs/migration-lightweight.md).
 
@@ -112,7 +113,7 @@ Strict mode adds:
 | Path | Purpose | Default owner |
 |---|---|---|
 | `CLAUDE.md` | Lightweight schema and workflow; agents read it first | Maintainers |
-| `index.md` | List of every Wiki page; agents read it before ingest and query | Agent-maintained |
+| `index.md` | List of every Wiki page, for people to browse | Agent-maintained |
 | `log.md` | Append-only history and `Needs review:` notes | Agent-maintained |
 | `Inbox/` | Unprocessed capture | Human + agent |
 | `Assets/` | Owner-supplied binary evidence | Human-led; agent read/bind only |
@@ -145,7 +146,7 @@ See [Architecture](docs/ARCHITECTURE.md) for the full lifecycle.
 | First setup | Paste the gist into an agent and collaborate on structure and tooling | Create a private template copy, install Git and `uv`, run the read-only doctor, then open the repository root in Obsidian | Install and enable the plugin, then configure a supported cloud or local LLM provider |
 | Knowledge boundary | Raw sources are immutable; the LLM owns and maintains the derived wiki; human review policy is left to the implementation | Default: `Sources/` is unchanged raw evidence and the agent maintains `Wiki/` pages, with numbers, contradictions, and low confidence sent to the owner. Strict mode: reviewed `Knowledge/` notes are canonical | Original vault notes are not modified; generated pages live under `wiki/`, and `reviewed: true` protects a generated page from overwrite |
 | AI interface | Any external agent chosen by the user | An external agent (Claude Code, Codex, Grok, or another) that follows `CLAUDE.md` and the repository skills, plus terminal validators; no in-Obsidian AI command or query UI | Obsidian command-palette and side-panel workflows for ingest, query, lint, and maintenance |
-| Retrieval | `index.md` first, with optional search such as `qmd`; no retrieval implementation is required by the gist | `index.md` first, then wikilinks, MOCs, and ordinary file search; no embedding database, RAG, or built-in query service | Lexical/LLM seed selection followed by Personalized PageRank over the generated wiki-link graph; no embedding index |
+| Retrieval | `index.md` first, with optional search such as `qmd`; no retrieval implementation is required by the gist | A built-in local keyword search (BM25, with Chinese and Japanese support), then wikilinks, MOCs, and ordinary file search; no embedding database, RAG, or query service | Lexical/LLM seed selection followed by Personalized PageRank over the generated wiki-link graph; no embedding index |
 | Governance | A co-evolved schema/instruction file; enforcement depends on the implementation the user builds | Default: six-field page frontmatter, the auto-accept rule, a review log, and the daily validator. Strict mode: full frontmatter schema, provenance, Asset hashes, Source review, human promotion gates, and optional signed approvals | Plugin settings, lint/maintenance operations, contradiction states, and reviewed-page overwrite protection |
 | Model and platform contract | Defined by the implementation the user chooses | Shipped Codex config has no model pin; core doctor/validator checks run locally with `scripts/check_local.sh --portability` on Python 3.11/3.13 (there is no automated Ubuntu/macOS/Windows matrix; run it on your own OS); advanced guarded changes require POSIX or WSL | The user configures a provider; [manifest metadata](https://github.com/green-dalii/obsidian-llm-wiki/blob/main/manifest.json) declares Obsidian 1.11+ and `isDesktopOnly: false` |
 | Best fit | Building a minimal custom system from the original design pattern | A personal, Git-versioned vault that an agent keeps current, with an optional strict mode when provenance and human authority boundaries are the main requirement | Convenient in-Obsidian ingestion, generated-wiki navigation, and conversational query |

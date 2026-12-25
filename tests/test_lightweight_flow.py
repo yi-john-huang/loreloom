@@ -145,6 +145,14 @@ class ValidationModeTests(VaultTestCase):
         self.assertIn("MOCs/Wrong type.md: notes in MOCs/ must use type 'moc'", output)
         self.assertIn("MOCs/Wrong type.md: updated: must be a YYYY-MM-DD date", output)
 
+    def test_spec_folder_is_not_scanned_for_wikilinks(self) -> None:
+        self.write(
+            ".spec/specs/demo/design.md",
+            "A design may show a link such as [[Not a real page]] as an example.\n",
+        )
+        code, output = self.run_validator("--mode", "daily")
+        self.assertEqual(code, 0, output)
+
     def test_daily_broken_wikilink_is_an_error_except_in_raw_evidence(self) -> None:
         self.write("Sources/Raw clip.md", "See [[Missing from source]].\n")
         code, output = self.run_validator("--mode", "daily")

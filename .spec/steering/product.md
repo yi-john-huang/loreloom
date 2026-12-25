@@ -109,7 +109,7 @@ Lightweight flow (default):
 1. **Agent-maintained Wiki** — `ingest` turns one source into a summary page in `Wiki/sources/` and updates entity and concept pages; it updates the existing page for a topic before creating a new one.
 2. **Review by exception** — the auto-accept rule accepts high-confidence, sourced pages with no numeric claim and no contradiction; everything else waits for the owner as a draft with a logged reason.
 3. **Cited answers** — `query` answers from the vault with a wikilink per claim, names draft and low-confidence pages, shows contradictions, and writes nothing; `file-answer` saves an accepted answer as one page in `Wiki/synthesis/`.
-4. **Index and history** — `index.md` lists every Wiki page outside the review queue and is read first; `log.md` is the append-only history and review record.
+4. **Index and history** — `index.md` lists every Wiki page outside the review queue, and people browse it; agents run `scripts/loreloom.py recall search` first instead of reading it; `log.md` is the append-only history and review record.
 5. **Read-only health report** — `lint` reports broken links, orphans, unindexed pages, contradictions, gate failures, low-confidence pages, the review backlog, and stale pages.
 6. **Immutable evidence** — agents may add a raw file to `Sources/` but never change an existing file in `Sources/` or `Assets/`.
 7. **Clear prose** — all Wiki prose follows the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). The repository keeps no copy of it.

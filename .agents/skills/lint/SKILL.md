@@ -9,7 +9,7 @@ Produce one report on the state of the Wiki. Change nothing during the report pa
 
 ## Steps
 
-1. Read `CLAUDE.md`, `index.md`, and `log.md`.
+1. Read `CLAUDE.md`. The commands below check `index.md` for you. Do not read the whole index or the whole log.
 2. Run the validator and keep its output:
 
    ```sh
@@ -24,7 +24,7 @@ Produce one report on the state of the Wiki. Change nothing during the report pa
 
    Add `--stale-days <N>` when the owner wants a different age limit. The default is 180 days.
 4. Read each page that the report lists under contradictions or under reviewed pages that fail the auto-accept rule. Confirm the finding and note the two claims and their sources.
-5. Read `log.md` for `Needs review:` lines that have no later `review` entry for the same page. Those items are still open.
+5. Search `log.md` for `Needs review:` lines and for `review` entry headings, with line numbers. An item is still open when no later `review` entry names the same page.
 6. Write the report in this order. Give exact paths.
    1. Validator errors and warnings.
    2. Broken or ambiguous wikilinks.

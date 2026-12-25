@@ -26,9 +26,14 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - A pointer to the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md) (installed with `npx -y sdd-mcp-server@latest setup-global`) as the writing style for Wiki prose, with its `references/zh-TW.md` for Traditional Chinese. The repository keeps no copy of the skill. Also a "Scope of use" section in `README.md` and `CLAUDE.md`.
 - `scripts/check_local.sh` runs every check of the removed CI before a push: `uv sync --locked --dev`, the doctor, daily and strict validation, the Wiki lint report, and the full test suite. Strict validation is a gate. `--portability` repeats the doctor, both validation modes, and the four portable test modules on Python 3.11 and 3.13. In the framework repository the doctor runs in a temporary copy of the working tree without `origin`; the script never changes Git remotes.
 - Optional `scripts/install-hooks.sh` installs a pre-push hook that runs `scripts/check_local.sh`. Nothing installs it automatically; `--force` replaces a hook that it did not write.
+- `scripts/loreloom.py recall`, a local ranked keyword search over Wiki pages and agent handoffs in Chinese, Japanese, and English. `recall search` has filters and `--json` output, `recall brief` lists open handoffs and recent pages of a project or a bot in at most 1,500 estimated tokens, and `recall bench` measures how often the expected page is in the top 5. It needs no new dependency and no network. Its only file is a cache under the gitignored `.loreloom/`.
+- `recall` skill, and `examples/recall-bench.yaml` with synthetic benchmark questions.
+- `scripts/run_tests.py`, which runs the unit tests in the project environment from any Python 3.
 
 ### Changed
 
+- The `ingest`, `query`, and `file-answer` skills start with a recall search. No skill reads the whole `index.md` or `log.md`, and a contract test fails when such an instruction returns.
+- `scripts/validate_vault.py` does not scan `.spec/` for wikilinks, because specifications hold example links.
 - `scripts/validate_vault.py` now has `--mode daily` (default: basic frontmatter, required fields, broken wikilinks) and `--mode strict` (every earlier check). Set the default with `[tool.loreloom] validation_mode` or `LORELOOM_VALIDATION_MODE`. Run `--mode strict` to get the earlier behavior.
 - `scripts/doctor_vault.py` reports the configured validation mode with a recommendation, runs the validator in that mode, and warns when the lightweight layout is missing.
 - The existing `*-vault-*` skills, `Knowledge/`, and generated `type: wiki` pages are now the optional strict mode. `AGENTS.md` points to `CLAUDE.md` for the default flow.

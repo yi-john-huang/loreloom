@@ -770,7 +770,7 @@ def wiki_pages() -> list[Path]:
 
 
 def all_note_paths() -> list[Path]:
-    excluded_parts = {".git", ".github", ".agents", "Templates", "docs"}
+    excluded_parts = {".git", ".github", ".agents", ".spec", "Templates", "docs"}
     return sorted(
         path
         for path in ROOT.rglob("*.md")

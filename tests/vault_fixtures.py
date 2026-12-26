@@ -185,7 +185,23 @@ _BENCH_PAGES = (
     ("sources", "Knee pain and running", "Notes on returning to running after knee pain.",
      "Shorten the stride and rest between runs. Strength work for the hips helps "
      "the knee."),
+    ("synthesis", "陽台菜園放棄清單", "試過之後決定不再種的蔬菜。",
+     "不再種花椰菜和玉米，因為花盆太淺。之後不要再列入播種建議。"),
+    ("synthesis", "Pumpkin contest decision", "Whether to enter the village pumpkin contest.",
+     "Skip it this year. The largest pumpkin is too small and the entry fee is high."),
+    ("concepts", "Compost smells", "Why a compost bin starts to smell.",
+     "Too much wet kitchen waste keeps the air out. Mix in dry leaves and turn it."),
+    ("entities", "虎尾蘭", "耐旱的室內植物。",
+     "土完全乾了再澆水，冬天一個月一次就夠。"),
 )
+
+# Daily pages of an invented bot. They repeat the same words every day, so they
+# compete with the one page that answers a question.
+_BENCH_DAILY = "Checked tomato, pumpkin, and snail notes. 陽台菜園：番茄澆水、蔬菜播種建議、蝸牛檢查。"
+_BENCH_DAILY_EVENTS = {
+    4: "The rain barrel cracked and lost its water.",
+    9: "蝸牛吃掉了所有的羅勒幼苗。",
+}
 
 
 def make_bench_vault(root: Path) -> Path:
@@ -205,4 +221,37 @@ def make_bench_vault(root: Path) -> Path:
             body="## Next action\n\nAdd a test for a table with no rows.\n",
         ),
     )
+    write(
+        root,
+        "Handoffs/projects/demo/csv-export.md",
+        handoff(
+            "CSV export writes the wrong date order",
+            body="## Next action\n\nWrite the year first, then run the export again.\n",
+        ),
+    )
+    for day in range(1, 15):
+        event = _BENCH_DAILY_EVENTS.get(day, "Nothing new today.")
+        write(
+            root,
+            f"Wiki/sources/Garden digest 2026-04-{day:02}.md",
+            wiki_page(
+                f"Garden digest 2026-04-{day:02}",
+                f"{_BENCH_DAILY}\n\n{event}\n",
+                section="sources",
+                summary="Daily garden notes. 每日菜園筆記。",
+                updated=f"2026-04-{day:02}",
+            ),
+        )
+    for name, title, action in (
+        ("frost-feed", "Garden digest without frost warnings",
+         "The frost feed timed out twice. Try the backup feed first."),
+        ("seed-prices", "菜園日報缺少種子價格",
+         "種子店的網頁改版，價格抓不到。下次先更新網頁位址。"),
+    ):
+        write(
+            root,
+            f"Handoffs/bots/moss/{name}.md",
+            handoff(title, kind="run", owner="moss", agent="moss",
+                    body=f"## Next action\n\n{action}\n"),
+        )
     return root

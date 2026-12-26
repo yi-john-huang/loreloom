@@ -617,7 +617,10 @@ class BenchTests(RecallTestCase):
 
     def test_the_shipped_file_reaches_the_target(self) -> None:
         questions = yaml.safe_load(SHIPPED_BENCH.read_text(encoding="utf-8"))
-        self.assertGreaterEqual(len(questions), 10)
+        self.assertGreaterEqual(len(questions), 25)
+        expected = [path for item in questions for path in item["expected"]]
+        for folder in ("Handoffs/projects/", "Handoffs/bots/"):
+            self.assertTrue(any(path.startswith(folder) for path in expected), folder)
         text = "".join(item["question"] for item in questions)
         self.assertRegex(text, "[\u3040-\u30ff]")
         self.assertRegex(text, "[a-z]")

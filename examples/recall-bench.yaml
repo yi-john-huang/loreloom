@@ -1,4 +1,4 @@
-# Synthetic questions for `loreloom recall bench`.
+# Mock questions for `loreloom recall bench`. Every question and page is invented.
 #
 # Each entry holds a question and one or more expected paths. The paths belong to
 # the generated test vault (`make_bench_vault` in tests/vault_fixtures.py), not to
@@ -36,3 +36,28 @@
   expected: ["Wiki/sources/Knee pain and running.md"]
 - question: parser empty table next step
   expected: ["Handoffs/projects/demo/parser.md"]
+
+# One page among many daily pages that repeat the same words.
+- question: 陽台菜園我決定不再種哪些蔬菜？
+  expected: ["Wiki/synthesis/陽台菜園放棄清單.md"]
+- question: should I enter the pumpkin contest
+  expected: ["Wiki/synthesis/Pumpkin contest decision.md"]
+- question: when did the rain barrel crack
+  expected: ["Wiki/sources/Garden digest 2026-04-04.md"]
+- question: 蝸牛哪一天吃掉羅勒？
+  expected: ["Wiki/sources/Garden digest 2026-04-09.md"]
+
+# Handoffs of a coding session and of a bot.
+- question: what is left to do on the CSV export dates
+  expected: ["Handoffs/projects/demo/csv-export.md"]
+- question: which feed should the garden bot try after the frost timeout
+  expected: ["Handoffs/bots/moss/frost-feed.md"]
+- question: 菜園日報為什麼沒有種子價格？
+  expected: ["Handoffs/bots/moss/seed-prices.md"]
+
+# The question and the page use different languages. One search is not expected
+# to find these; the recall skill tells agents to search in the other language.
+- question: 堆肥為什麼會發臭？
+  expected: ["Wiki/concepts/Compost smells.md"]
+- question: how often should I water a snake plant
+  expected: ["Wiki/entities/虎尾蘭.md"]

@@ -27,7 +27,7 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - `scripts/check_local.sh` runs every check of the removed CI before a push: `uv sync --locked --dev`, the doctor, daily and strict validation, the Wiki lint report, and the full test suite. Strict validation is a gate. `--portability` repeats the doctor, both validation modes, and the four portable test modules on Python 3.11 and 3.13. In the framework repository the doctor runs in a temporary copy of the working tree without `origin`; the script never changes Git remotes.
 - Optional `scripts/install-hooks.sh` installs a pre-push hook that runs `scripts/check_local.sh`. Nothing installs it automatically; `--force` replaces a hook that it did not write.
 - `scripts/loreloom.py recall`, a local ranked keyword search over Wiki pages and agent handoffs in Chinese, Japanese, and English. `recall search` has filters and `--json` output, `recall brief` lists open handoffs and recent pages of a project or a bot in at most 1,500 estimated tokens, and `recall bench` measures how often the expected page is in the top 5. It needs no new dependency and no network. Its only file is a cache under the gitignored `.loreloom/`.
-- `recall` skill, and `examples/recall-bench.yaml` with synthetic benchmark questions.
+- `recall` skill, and `examples/recall-bench.yaml` with 25 mock benchmark questions.
 - `scripts/run_tests.py`, which runs the unit tests in the project environment from any Python 3.
 
 ### Changed

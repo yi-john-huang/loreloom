@@ -81,7 +81,7 @@ class SearchFirstTests(unittest.TestCase):
                 self.assertEqual(whole_file_reads(read(path)), [])
 
     def test_recall_search_is_the_first_lookup(self) -> None:
-        for skill in ("query", "ingest"):
+        for skill in ("query", "ingest", "file-answer"):
             with self.subTest(skill=skill):
                 text = steps(skill)
                 self.assertIn(SEARCH_COMMAND, text)

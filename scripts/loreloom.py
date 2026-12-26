@@ -28,7 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(arguments: list[str] | None = None) -> int:
     # Notes hold Chinese and Japanese text; the Windows console default cannot print it.
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8")
+        if hasattr(stream, "reconfigure"):  # A caller may pass its own stream.
+            stream.reconfigure(encoding="utf-8")
     options = build_parser().parse_args(arguments)
     try:
         return options.run(options)

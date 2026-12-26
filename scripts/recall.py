@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple
+from urllib.parse import urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -58,6 +59,9 @@ CACHE_PATH = Path(".loreloom") / "recall-cache.json"
 # A page changed this recently can change again without a new time stamp on some
 # file systems, so recall parses it again next time.
 CACHE_SETTLE_NS = 2_000_000_000
+# Windows refuses to replace a file that another search is reading.
+CACHE_REPLACE_TRIES = 5
+CACHE_REPLACE_WAIT = 0.05
 
 BM25_K1 = 1.2
 BM25_B = 0.75
@@ -67,13 +71,17 @@ FIELD_WEIGHTS = {
     "summary": 2,
     "tags": 2,
     "project": 2,
+    "projects": 2,
     "bot": 2,
 }  # The body has weight 1.
 
-# The iteration mark, kana without the middle dot, and the unified ideographs.
-# The text is NFKC first, so half-width kana and compatibility ideographs are
-# already in these ranges.
-_CJK = "\u3005\u3041-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+# The iteration mark, kana without the middle dot and the separate voicing marks,
+# and the unified ideographs with their extensions. The text is NFKC first, so
+# half-width kana and compatibility ideographs are already in these ranges.
+_CJK = (
+    "\u3005\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff"
+    "\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U0003ffff"
+)
 _WORD_RE = re.compile(rf"[^\W_{_CJK}]+")
 _CJK_RUN_RE = re.compile(rf"[{_CJK}]+")
 _CJK_CHARACTER_RE = re.compile(rf"[{_CJK}]")
@@ -112,7 +120,8 @@ class Problem(NamedTuple):
     message: str
 
     def __str__(self) -> str:
-        return f"skipped {self.path}: {self.message}" if self.path else self.message
+        message = one_line(self.message)
+        return f"skipped {one_line(self.path)}: {message}" if self.path else message
 
 
 def tokenize(text: str) -> list[str]:
@@ -142,6 +151,22 @@ def _text(value: Any) -> str | None:
     return str(value).strip() or None
 
 
+def _moment(value: Any) -> str | None:
+    """Render a date or a date-time as ISO 8601. Any other value is missing.
+
+    A quoted date-time gets the same form as an unquoted one, so both compare
+    and sort in the same way.
+    """
+    text = _text(value)
+    if not text or not re.match(r"\d{4}-\d{2}-\d{2}", text):
+        return None
+    try:
+        parse = date.fromisoformat if len(text) == 10 else datetime.fromisoformat
+        return _text(parse(text))
+    except (ValueError, OverflowError):
+        return None
+
+
 def _texts(value: Any) -> tuple[str, ...]:
     values = value if isinstance(value, list) else [value]
     return tuple(text for text in map(_text, values) if text)
@@ -152,17 +177,19 @@ def build_record(path: str, metadata: dict[str, Any], body: str) -> Record:
         name: _text(metadata.get(name))
         for name in (
             "type", "kind", "title", "summary", "status", "confidence",
-            "updated", "created", "agent", "project", "bot",
+            "agent", "project", "bot",
         )
     }
     title = single.pop("title") or Path(path).stem
     tags = _texts(metadata.get("tags"))
+    projects = _texts(metadata.get("projects"))
     searchable = {
         "title": title,
         "aliases": "\n".join(_texts(metadata.get("aliases"))),
         "summary": single["summary"],
         "tags": "\n".join(tags),
         "project": single["project"],
+        "projects": "\n".join(projects),
         "bot": single["bot"],
     }
     counts = Counter(tokenize(body))
@@ -173,7 +200,9 @@ def build_record(path: str, metadata: dict[str, Any], body: str) -> Record:
         path=path,
         title=title,
         tags=tags,
-        projects=_texts(metadata.get("projects")),
+        projects=projects,
+        updated=_moment(metadata.get("updated")),
+        created=_moment(metadata.get("created")),
         counts=dict(counts),
         length=sum(counts.values()),
         **single,
@@ -189,15 +218,30 @@ def _code_version() -> int:
 
 
 _RECORD_FIELDS = tuple(item.name for item in fields(Record))
+_LIST_FIELDS = ("tags", "projects")
+_SCALAR_FIELDS = tuple(
+    name for name in _RECORD_FIELDS if name not in (*_LIST_FIELDS, "counts", "length")
+)
 
 
 def _record_from_cache(path: str, values: list[Any]) -> Record:
     """Rebuild one record. Raises ValueError or TypeError on a wrong shape."""
     data = dict(zip(_RECORD_FIELDS, values, strict=True))
-    if data["path"] != path or not isinstance(data["counts"], dict):
+    counts = data["counts"]
+    if (
+        data["path"] != path
+        or not all(isinstance(data[name], (str, type(None))) for name in _SCALAR_FIELDS)
+        or type(data["length"]) is not int
+        or not isinstance(counts, dict)
+        or not set(map(type, counts.values())) <= {int}
+        or sum(counts.values()) != data["length"]
+    ):
         raise ValueError(path)
-    data["tags"] = tuple(data["tags"])
-    data["projects"] = tuple(data["projects"])
+    for name in _LIST_FIELDS:
+        values = data[name]
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise ValueError(path)
+        data[name] = tuple(values)
     return Record(**data)
 
 
@@ -210,6 +254,16 @@ def _read_cache(vault: Path) -> dict[str, Any]:
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return {}
+
+
+def _replace(source: str, target: Path) -> None:
+    """Move source over target. Wait briefly while another process has it open."""
+    for _ in range(CACHE_REPLACE_TRIES - 1):
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            time.sleep(CACHE_REPLACE_WAIT)
+    os.replace(source, target)
 
 
 def _write_cache(vault: Path, entries: dict[str, Any]) -> None:
@@ -225,7 +279,7 @@ def _write_cache(vault: Path, entries: dict[str, Any]) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(text)
-        os.replace(temporary, target)
+        _replace(temporary, target)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
@@ -238,6 +292,27 @@ def _note_paths(vault: Path) -> Iterable[Path]:
                 yield path
 
 
+def _path_problem(path: Path, relative: str, vault: Path, inside: dict) -> str | None:
+    """Say why a note must not be read, or return None.
+
+    A link may point to another place in the vault, but not out of it: the text
+    of a file that the owner did not put in the vault must not reach an agent.
+    `inside` remembers the answer for each folder.
+    """
+    try:
+        relative.encode("utf-8")
+    except UnicodeEncodeError:
+        return "file name is not valid UTF-8"
+    folder = path.parent
+    if folder not in inside:
+        inside[folder] = folder.resolve().is_relative_to(vault)
+    if not inside[folder] or (
+        path.is_symlink() and not path.resolve().is_relative_to(vault)
+    ):
+        return "a symbolic link leaves the vault"
+    return None
+
+
 def load_records(vault: Path) -> tuple[list[Record], list[Problem]]:
     """Return (records, problems). A note that cannot be parsed is a problem."""
     records: list[Record] = []
@@ -245,8 +320,14 @@ def load_records(vault: Path) -> tuple[list[Record], list[Problem]]:
     cached = _read_cache(vault)
     entries: dict[str, Any] = {}
     newest_cacheable = time.time_ns() - CACHE_SETTLE_NS
+    real_vault = vault.resolve()
+    inside: dict[Path, bool] = {}
     for path in _note_paths(vault):
         relative = vaultlib.to_posix(path.relative_to(vault))
+        reason = _path_problem(path, relative, real_vault, inside)
+        if reason:
+            problems.append(Problem(relative, reason))
+            continue
         try:
             # Read the time stamp before the text: a later edit then looks changed.
             state = path.stat()
@@ -388,6 +469,15 @@ def one_line(value: str | None) -> str:
     return " ".join(text.split()) or "-"
 
 
+def _json_text(document: Any) -> str:
+    """Render JSON with readable CJK text, but escape what a terminal may obey."""
+    text = json.dumps(document, ensure_ascii=False, indent=2)
+    return "".join(
+        char if char.isprintable() or char == "\n" else json.dumps(char)[1:-1]
+        for char in text
+    )
+
+
 def run_search(options: argparse.Namespace) -> int:
     records, _problems = open_records(vaultlib.resolve_vault().path)
     filters = {name: getattr(options, name) for name in FILTER_NAMES}
@@ -407,20 +497,36 @@ def run_search(options: argparse.Namespace) -> int:
                 for score, record in results
             ],
         }
-        print(json.dumps(document, ensure_ascii=False, indent=2))
+        print(_json_text(document))
     elif results:
         for _score, record in results:
             print("\t".join(one_line(getattr(record, name)) for name in TEXT_FIELDS))
     else:
-        print(f'No match for "{options.query}".')
+        print(f'No match for "{one_line(options.query)}".')
     return vaultlib.EXIT_OK
+
+
+def _origin_name(origin: str) -> str:
+    """Return the last part of the path in a Git remote, or "" without a path.
+
+    The host, the user, the query, and the fragment are never returned, because
+    each of them can hold a credential.
+    """
+    if "://" in origin:
+        try:
+            path = urlsplit(origin).path
+        except ValueError:
+            return ""
+    else:
+        path = re.split(r"[?#]", origin)[0]
+    path = path.rstrip("/\\").removesuffix("/.git").removesuffix(".git")
+    return re.split(r"[/\\:@]", path)[-1]
 
 
 def repository_name(folder: Path) -> str:
     """Name the Git repository of a folder: from origin, else the top folder.
 
-    Only the last part of the origin URL is used, so a credential in the URL is
-    never returned.
+    A credential in the origin URL is never returned.
     """
 
     def git(*arguments: str) -> str | None:
@@ -441,10 +547,7 @@ def repository_name(folder: Path) -> str:
             f"{vaultlib.to_posix(folder)} is not inside a Git repository; "
             "use --project or --bot"
         )
-    origin = (git("remote", "get-url", "origin") or "").rstrip("/\\")
-    origin = origin.removesuffix("/.git").removesuffix(".git")
-    name = re.split(r"[/\\:@]", origin)[-1]
-    return name or Path(top).name
+    return _origin_name(git("remote", "get-url", "origin") or "") or Path(top).name
 
 
 def _brief_line(record: Record) -> str:
@@ -475,7 +578,8 @@ def build_brief(
     def omitted(count: int) -> str:
         parts = []
         if count:
-            parts.append(f"{count} more items omitted; use `loreloom recall search`")
+            noun = "item" if count == 1 else "items"
+            parts.append(f"{count} more {noun} omitted; use `loreloom recall search`")
         if invalid:
             noun = "handoff" if invalid == 1 else "handoffs"
             parts.append(f"{invalid} {noun} with invalid frontmatter skipped")
@@ -505,9 +609,11 @@ def _newest_first(records: Iterable[Record], name: str) -> list[Record]:
 
 def run_brief(options: argparse.Namespace) -> int:
     bot = options.bot
-    project = None if bot else options.project or repository_name(Path.cwd())
+    project = options.project
+    if bot is None and project is None:
+        project = repository_name(Path.cwd())
     records, problems = open_records(vaultlib.resolve_vault().path)
-    if bot:
+    if bot is not None:
         subject = f"bot {one_line(bot)}"
         folder = f"handoffs/bots/{bot}/"
         runs = [
@@ -551,7 +657,7 @@ def load_questions(path: Path) -> list[tuple[str, list[str]]]:
         ) from None
     except yaml.YAMLError as error:
         raise vaultlib.ToolError(
-            f"{name}: invalid YAML: {str(error).splitlines()[0]}"
+            f"{name}: invalid YAML: {vaultlib.first_line(error)}"
         ) from None
     if not data:
         raise vaultlib.ToolError(f"{name}: no questions in the file")
@@ -566,7 +672,7 @@ def load_questions(path: Path) -> list[tuple[str, list[str]]]:
             or not question.strip()
             or not isinstance(expected, list)
             or not expected
-            or not all(isinstance(item, str) and item for item in expected)
+            or not all(isinstance(item, str) and item.strip() for item in expected)
         ):
             raise vaultlib.ToolError(
                 f"{name}: entry {number} needs a question and a list of expected paths"
@@ -617,6 +723,12 @@ def _iso_date(value: str) -> str:
         ) from None
 
 
+def _name(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("the name is empty")
+    return value.strip()
+
+
 def _positive(value: str) -> int:
     if not value.isdecimal() or int(value) < 1:
         raise argparse.ArgumentTypeError(f"{value!r} is not a number of 1 or more")
@@ -650,9 +762,9 @@ def add_commands(commands: Any) -> None:
     search.add_argument("--kind", choices=("session", "run"))
     search.add_argument("--status")
     search.add_argument(
-        "--project", help="session handoffs and tagged Wiki pages of one project"
+        "--project", type=_name, help="session handoffs and tagged Wiki pages of one project"
     )
-    search.add_argument("--bot", help="run handoffs of one bot")
+    search.add_argument("--bot", type=_name, help="run handoffs of one bot")
     search.add_argument("--since", type=_iso_date, metavar="YYYY-MM-DD")
     search.add_argument("--json", action="store_true", help="print one JSON document")
     search.set_defaults(run=run_search)
@@ -664,8 +776,8 @@ def add_commands(commands: Any) -> None:
         "--bot, the project is the current Git repository.",
     )
     selector = brief.add_mutually_exclusive_group()
-    selector.add_argument("--project")
-    selector.add_argument("--bot")
+    selector.add_argument("--project", type=_name)
+    selector.add_argument("--bot", type=_name)
     brief.set_defaults(run=run_brief)
 
     bench = actions.add_parser(

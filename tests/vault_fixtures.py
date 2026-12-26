@@ -149,7 +149,6 @@ def make_large_vault(root: Path, count: int = 2000) -> Path:
 
 
 # Pages for examples/recall-bench.yaml: (section, title, summary, body).
-# Neighbors share words on purpose, so a question must find the right one.
 _BENCH_PAGES = (
     ("entities", "山行旅館", "京都車站旁的小旅館。",
      "房間不大，早餐有烤魚。老闆推薦步行到錦市場。退房時間可以延後。"),
@@ -204,10 +203,130 @@ _BENCH_DAILY_EVENTS = {
 }
 
 
+# Pages about the same subjects as the pages above. None of them answers a
+# question in examples/recall-bench.yaml, so each one is a wrong result.
+_BENCH_NEIGHBORS = (
+    ("entities", "京都車站", "京都的主要車站。",
+     "車站裡有很多餐廳和伴手禮店。旅館的接駁車在南側出口。"),
+    ("synthesis", "大阪兩日行程", "大阪的路線安排。",
+     "第一天逛市場，第二天看城堡。交通用地鐵，住在車站附近的旅館。"),
+    ("concepts", "Coffee bean storage", "How to keep coffee beans fresh.",
+     "Keep the beans in a closed bag away from light. Old beans taste flat, and "
+     "the espresso is thin."),
+    ("concepts", "冷萃咖啡", "用冷水慢慢萃取咖啡。",
+     "咖啡粉泡冷水十二小時。味道不苦也不酸，適合夏天喝。"),
+    ("concepts", "Pizza dough", "A simple dough for pizza at home.",
+     "Mix flour, water, salt, and yeast. Let it rest in the fridge for one day. "
+     "Sourdough also works, but it needs more time."),
+    ("concepts", "麵包保存", "讓麵包保持柔軟的方法。",
+     "麵包放涼再裝袋，不要放冰箱。吃不完可以冷凍，酵母麵包放得比較久。"),
+    ("concepts", "Obsidian 範本", "用範本建立 Obsidian 筆記。",
+     "把範本放在同一個資料夾，再設定快速鍵。外掛可以自動填日期。"),
+    ("concepts", "Git rebase", "Moving a branch on top of another branch.",
+     "A rebase writes the commits of a branch again. Do not do it on a branch "
+     "that other people work on."),
+    ("concepts", "午睡", "午睡多久比較好。",
+     "午睡不要太久，不然晚上睡不著。睡前也不要喝咖啡。"),
+    ("concepts", "Monthly budget", "How to plan the money for each month.",
+     "Write down the fixed costs first. Put what is left into savings or use it "
+     "for fun."),
+    ("sources", "債券入門", "債券和利率的基本概念。",
+     "利率上升時債券價格下跌。長期投資可以和基金搭配，分散風險。"),
+    ("entities", "草津の温泉街", "湯畑を中心にした温泉の町。",
+     "宿がたくさんある。タオルを首にかけて歩く人が多い。"),
+    ("concepts", "日本語の助詞", "「は」と「が」の使い分け。",
+     "話題には「は」を使い、新しい情報には「が」を使う。"),
+    ("concepts", "カメラの手入れ", "レンズとカメラを掃除する方法。",
+     "暗い場所にしまわない。写真を撮った後は、柔らかい布でレンズを拭く。"),
+    ("sources", "Running shoes", "Notes on when to replace running shoes.",
+     "Old shoes can make the knee and the foot hurt. Walk in new shoes before "
+     "you run in them."),
+    ("synthesis", "蔬菜播種時間", "每個季節適合種的蔬菜。",
+     "春天種番茄，秋天種花椰菜和蘿蔔。陽台菜園要選大一點的花盆。"),
+    ("concepts", "Pumpkin soup", "A soup for cold evenings.",
+     "Roast the pumpkin first. A small pumpkin from the village market is sweet "
+     "enough."),
+    ("entities", "Rain gauge", "A tool that measures rain in the garden.",
+     "Empty it every day and write the rain down. Bring it inside in winter "
+     "before the water can freeze and break it."),
+    ("concepts", "Dry leaves", "What to do with leaves in the garden.",
+     "Collect dry leaves in a bin. They protect the soil from frost."),
+    ("entities", "蘆薈", "常見的室內植物。",
+     "需要陽光，澆水不要太多。葉子裡的汁液可以擦皮膚。"),
+)
+_BENCH_HANDOFFS = (
+    ("projects/demo", "csv-import", "CSV import skips the last row",
+     "Read the file again without the final line break, then add a test."),
+    ("projects/demo", "table-style", "Table style is wrong in dark mode",
+     "Change the border color of the table, and check the empty state."),
+    ("bots/moss", "photo-limit", "Garden digest without photos",
+     "The photo service refused the request. Wait one day before the next try."),
+    ("bots/moss", "weather-feed", "菜園日報的天氣資料太舊",
+     "天氣來源晚了一天才更新。下次先看資料的日期。"),
+)
+
+# Everyday sentences for the filler pages. They hold the common words that real
+# notes hold, and they touch the subjects of the questions without an answer.
+_BENCH_SENTENCES = (
+    "I am not sure what to do with this yet, so I will leave it here for now.",
+    "It is easy to forget how long this takes when you are in a hurry.",
+    "We should ask again before the end of the month, because the date can change.",
+    "What worked last time was to start early and to take a break in between.",
+    "There is still some work left on this, but it can wait until next week.",
+    "The water was cold, and the road along the river was closed again.",
+    "Did I pay for the tickets, or do I have to do that on the day itself?",
+    "My knee was fine after the walk, but the shoes are too small.",
+    "She said that the money comes back when you return the bottle.",
+    "How often does the bus run on Sunday, and where does it stop?",
+    "Keep the receipt in the blue box on the shelf next to the door.",
+    "The branch of the old tree broke in the wind, and it fell on the path.",
+    "I should try the other bakery, since this bread was dry on the first day.",
+    "They moved the table to the window so that the plant gets more light.",
+    "Which one is better depends on how much time you have in the morning.",
+    "The list is empty at the moment, and nobody knows who is going to fill it.",
+    "今天沒有什麼特別的事，晚上早一點睡。",
+    "這件事要再想一下，下次決定要不要做。",
+    "上次去的時候人很多，這次想要早一點出門。",
+    "為什麼會這樣？可能是因為太久沒有整理了。",
+    "價格比去年高一點，但是還可以接受。",
+    "早上喝了一杯咖啡，然後去市場買蔬菜。",
+    "旅館的房間很安靜，不過離車站有一點遠。",
+    "要不要換一個新的，等下個月再決定。",
+    "手機的螢幕有一點暗，設定調整之後好多了。",
+    "天氣太熱，植物的葉子都垂下來了。",
+    "今日は少し寒いので、家で本を読む。",
+    "駅から歩いて行くのは大変だから、バスを使う。",
+    "写真を撮るのを忘れたので、また行きたい。",
+    "いつ終わるかまだ分からない。",
+    "友だちと温泉の話をした。",
+    "新しいノートを買ったが、まだ使っていない。",
+)
+
+
+def _write_bench_filler(root: Path, count: int) -> None:
+    """Write everyday notes. Most are short, and some are long, as in real vaults."""
+    random = Random(count)
+    sections = ("sources", "entities", "concepts", "synthesis")
+    for number in range(count):
+        size = random.choice((4, 6, 8, 12, 30))
+        text = "\n\n".join(random.choices(_BENCH_SENTENCES, k=size)) + "\n"
+        section = sections[number % 4]
+        write(
+            root,
+            f"Wiki/{section}/Note {number}.md",
+            wiki_page(
+                f"Note {number}", text, section=section,
+                summary=random.choice(_BENCH_SENTENCES).replace(":", ""),
+                updated=f"2026-{1 + number % 12:02}-{1 + number % 28:02}",
+            ),
+        )
+
+
 def make_bench_vault(root: Path) -> Path:
     """Create the vault that examples/recall-bench.yaml asks about."""
-    make_large_vault(root, 200)
-    for section, title, summary, body in _BENCH_PAGES:
+    make_vault(root)
+    _write_bench_filler(root, 200)
+    for section, title, summary, body in _BENCH_PAGES + _BENCH_NEIGHBORS:
         write(
             root,
             f"Wiki/{section}/{title}.md",
@@ -252,6 +371,14 @@ def make_bench_vault(root: Path) -> Path:
             root,
             f"Handoffs/bots/moss/{name}.md",
             handoff(title, kind="run", owner="moss", agent="moss",
+                    body=f"## Next action\n\n{action}\n"),
+        )
+    for folder, name, title, action in _BENCH_HANDOFFS:
+        kind = "run" if folder.startswith("bots/") else "session"
+        write(
+            root,
+            f"Handoffs/{folder}/{name}.md",
+            handoff(title, kind=kind, owner=folder.partition("/")[2],
                     body=f"## Next action\n\n{action}\n"),
         )
     return root

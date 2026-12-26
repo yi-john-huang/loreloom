@@ -72,6 +72,10 @@ def to_posix(value: str | PurePath) -> str:
     return str(value).replace("\\", "/")
 
 
+def first_line(error: Exception) -> str:
+    return (str(error).splitlines() or ["unknown error"])[0]
+
+
 def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, str | None]:
     """Return (metadata, body, error). Never raises on bad input."""
     match = FRONTMATTER_RE.match(text)
@@ -81,8 +85,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, str | None
     try:
         metadata = yaml.load(match.group(1), Loader=_YAML_LOADER)
     except yaml.YAMLError as exc:
-        first = str(exc).splitlines()[0] if str(exc) else "invalid YAML"
-        return None, body, f"invalid frontmatter YAML: {first}"
+        return None, body, f"invalid frontmatter YAML: {first_line(exc)}"
     if not isinstance(metadata, dict):
         return None, body, "frontmatter is not a mapping"
     return metadata, body, None
@@ -90,7 +93,8 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, str | None
 
 def load_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str, str | None]:
     try:
-        text = path.read_text(encoding="utf-8")
+        # Some Windows editors start a UTF-8 file with a byte order mark.
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         return None, "", f"cannot read file: {exc.__class__.__name__}"
     return parse_frontmatter(text)

@@ -75,6 +75,15 @@ FIELD_WEIGHTS = {
     "bot": 2,
 }  # The body has weight 1.
 
+# Pages of a daily series, such as "Digest 2026-06-01", repeat the same words. The
+# best pages keep their score, so an event and its follow-up are both found. From
+# the next one on, the score is multiplied by the decay once more for each page.
+SERIES_FULL_SCORE = 2
+SERIES_DECAY = 0.5
+_SERIES_DATE_RE = re.compile(
+    r"(?<!\d)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)"
+)
+
 # The iteration mark, kana without the middle dot and the separate voicing marks,
 # and the unified ideographs with their extensions. The text is NFKC first, so
 # half-width kana and compatibility ideographs are already in these ranges.
@@ -379,6 +388,13 @@ def _matching_tokens(term: str, vocabulary: Iterable[str]) -> set[str]:
     return {term}
 
 
+def _sort_best_first(results: list[tuple[float, Record]]) -> None:
+    """Sort by score, then by the newest date, then by path."""
+    results.sort(key=lambda item: item[1].path)
+    results.sort(key=lambda item: item[1].updated or "", reverse=True)
+    results.sort(key=lambda item: item[0], reverse=True)
+
+
 def rank(records: list[Record], query: str) -> list[tuple[float, Record]]:
     """Return matching records as (score, record), best first."""
     terms = list(dict.fromkeys(tokenize(query)))
@@ -387,8 +403,15 @@ def rank(records: list[Record], query: str) -> list[tuple[float, Record]]:
 
     vocabulary = {token for record in records for token in record.counts}
     average_length = sum(record.length for record in records) / len(records) or 1.0
+    headings = [
+        set(tokenize(f"{record.title or ''}\n{record.summary or ''}"))
+        for record in records
+    ]
     scores = [0.0] * len(records)
-    matched_terms = [0] * len(records)
+    # The rarity of the terms that each record holds, anywhere and in its heading.
+    covered = [0.0] * len(records)
+    covered_in_heading = [0.0] * len(records)
+    total_rarity = 0.0
     for term in terms:
         tokens = _matching_tokens(term, vocabulary)
         frequencies = [
@@ -398,6 +421,7 @@ def rank(records: list[Record], query: str) -> list[tuple[float, Record]]:
         if not found:
             continue
         rarity = math.log(1 + (len(records) - found + 0.5) / (found + 0.5))
+        total_rarity += rarity
         for position, frequency in enumerate(frequencies):
             if not frequency:
                 continue
@@ -406,19 +430,47 @@ def rank(records: list[Record], query: str) -> list[tuple[float, Record]]:
             scores[position] += (
                 rarity * frequency * (BM25_K1 + 1) / (frequency + damping)
             )
-            matched_terms[position] += 1
+            covered[position] += rarity
+            if not tokens.isdisjoint(headings[position]):
+                covered_in_heading[position] += rarity
 
-    # The share of matched terms keeps a page with every term above a page that
-    # repeats one of them.
+    # Two shares of the query correct the plain BM25 score. Both weigh a term by
+    # its rarity, so words such as "is" and "to" hardly count. The first keeps a
+    # page with every term above a page that repeats one of them. The second
+    # keeps a page about the subject above daily pages that only mention it.
     ranked = [
-        (scores[position] * matched_terms[position] / len(terms), record)
+        (
+            scores[position]
+            * (covered[position] / total_rarity)
+            * (1 + covered_in_heading[position] / total_rarity),
+            record,
+        )
         for position, record in enumerate(records)
-        if matched_terms[position]
+        if covered[position]
     ]
-    ranked.sort(key=lambda item: item[1].path)
-    ranked.sort(key=lambda item: item[1].updated or "", reverse=True)
-    ranked.sort(key=lambda item: item[0], reverse=True)
+    _sort_best_first(ranked)
     return ranked
+
+
+def spread_series(
+    ranked: list[tuple[float, Record]],
+) -> list[tuple[float, Record]]:
+    """Lower the further pages of a daily series, so one series cannot fill the top.
+
+    Pages belong to one series when they have the same type and the same owner (a
+    project or a bot), and their titles differ only in the date.
+    """
+    seen: Counter[tuple[Any, ...]] = Counter()
+    spread = []
+    for score, record in ranked:
+        name, dates = _SERIES_DATE_RE.subn("", record.title or "")
+        if dates:
+            series = (record.type, record.project, record.bot, name)
+            seen[series] += 1
+            score *= SERIES_DECAY ** max(0, seen[series] - SERIES_FULL_SCORE)
+        spread.append((score, record))
+    _sort_best_first(spread)
+    return spread
 
 
 def belongs_to_project(record: Record, project: str) -> bool:
@@ -489,11 +541,13 @@ def _json_text(document: Any) -> str:
 def run_search(options: argparse.Namespace) -> int:
     records, _problems = open_records(vaultlib.resolve_vault().path)
     filters = {name: getattr(options, name) for name in FILTER_NAMES}
-    results = [
-        (score, record)
-        for score, record in rank(records, options.query)
-        if matches(record, filters)
-    ][: options.limit]
+    results = spread_series(
+        [
+            (score, record)
+            for score, record in rank(records, options.query)
+            if matches(record, filters)
+        ]
+    )[: options.limit]
 
     if options.json:
         document = {
@@ -700,7 +754,9 @@ def run_bench(options: argparse.Namespace) -> int:
     for question, expected in questions:
         ranks = {
             record.path: position
-            for position, (_score, record) in enumerate(rank(records, question), 1)
+            for position, (_score, record) in enumerate(
+                spread_series(rank(records, question)), 1
+            )
         }
         best = min((ranks[path] for path in expected if path in ranks), default=None)
         columns = []

@@ -18,6 +18,7 @@ Find the few records that matter, then read only those. Do not load the whole in
    Each line is one record, best first. The tab-separated fields are path, title, summary, type, status, confidence, and updated date. A missing field prints as `-`.
 2. Judge the first results by title and summary. The search is weak when it prints `No match`, or when no title or summary fits the task.
 3. After a weak search, search again with other words: once in Chinese and once in English. Add Japanese when the topic is Japanese. Use names, synonyms, and short terms of two or more characters.
+   Daily pages, such as `Digest 2026-06-01`, form a series. The two best pages of a series keep their place, and the other days move down. To find another day, add a word that names the event, or raise `--limit`.
 4. Read the records that fit. Follow a wikilink one step when a page points to a closer answer.
 5. When three different searches find nothing, say that the vault has no record. Do not fill the gap from model memory.
 

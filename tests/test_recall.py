@@ -134,6 +134,25 @@ class RankingTests(RecallTestCase):
         titled = self.page("Kyoto", "A city.\n")
         self.assertEqual(self.ranked("kyoto")[0], titled)
 
+    def test_a_rare_word_counts_more_than_common_words(self) -> None:
+        for number in range(30):
+            self.page(f"Filler {number}", "Where do I put it when it is late?\n" * 2)
+        rare = self.page("Rare", "Savings stay in the bank.\n" + "Plain text here. " * 20)
+        self.assertEqual(self.ranked("where do I put it when savings is late")[0], rare)
+
+    def test_a_page_about_the_subject_beats_daily_pages_that_mention_it(self) -> None:
+        for day in range(1, 29):
+            self.page(
+                f"Log {day}", "Sailboat mooring.\n" * 9,
+                title="Harbor log", summary="Boats of the day.",
+                updated=f"2026-06-{day:02}",
+            )
+        target = self.page(
+            "Sailboat mooring", "Fill in the form at the pier. " * 20 + "\n",
+            updated="2026-01-01",
+        )
+        self.assertEqual(self.ranked("sailboat mooring")[0], target)
+
     def test_ties_sort_by_updated_then_path_and_repeat(self) -> None:
         body = "Identical words.\n"
         old = self.page("a", body, title="Same", updated="2026-01-01")
@@ -493,6 +512,103 @@ class SearchCommandTests(RecallTestCase):
         self.assertEqual(document["results"][0]["title"], "Tea \x9b31m \u202e")
         problem = str(recall.Problem("Wiki/\x1b[31m.md", "bad\x9b"))
         self.assertTrue(problem.isprintable(), ascii(problem))
+
+
+    def test_daily_pages_of_one_series_do_not_fill_the_top(self) -> None:
+        for day in range(1, 21):
+            self.page(f"Harbor scan 2026-06-{day:02}", "Sailboat news. " * 9 + "\n")
+        for name in ("Pier 1", "Pier 2"):
+            self.page(name, "Sailboat news from the long pier.\n")
+        found = self.search("sailboat news", "--limit", "5")
+        self.assertIn("Wiki/concepts/Harbor scan", found[0])
+        self.assertIn("Wiki/concepts/Pier 1.md", found)
+        self.assertIn("Wiki/concepts/Pier 2.md", found)
+        # No page is lost.
+        self.assertEqual(len(self.search("sailboat news", "--limit", "50")), 22)
+
+    def test_a_filter_removes_pages_before_the_series_is_counted(self) -> None:
+        for day in range(1, 21):
+            self.page(
+                f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n",
+                updated=f"2026-06-{day:02}", status="draft" if day == 1 else "reviewed",
+            )
+        records, _problems = recall.load_records(self.vault)
+        full = round(recall.rank(records, "sailboat")[0][0], 4)
+        result = self.run_cli("recall", "search", "sailboat", "--status", "draft", "--json")
+        results = json.loads(result.stdout)["results"]
+        self.assertEqual([item["score"] for item in results], [full])
+
+
+class SeriesTests(unittest.TestCase):
+    """The rule for daily pages, on records with a known score."""
+
+    def spread(self, *items: tuple[float, recall.Record]) -> list[tuple[float, str]]:
+        return [
+            (score, record.path) for score, record in recall.spread_series(list(items))
+        ]
+
+    def record(self, path: str, title: str, **fields) -> recall.Record:
+        return recall.Record(path=path, title=title, **fields)
+
+    def test_the_two_best_days_keep_their_score_and_later_ones_lose_half(self) -> None:
+        days = [
+            (8.0, self.record(f"Wiki/sources/{day}.md", f"Digest 2026-06-0{day}"))
+            for day in range(1, 6)
+        ]
+        self.assertEqual(
+            [score for score, _path in self.spread(*days)], [8.0, 8.0, 4.0, 2.0, 1.0]
+        )
+
+    def test_only_pages_of_the_same_type_owner_and_title_form_a_series(self) -> None:
+        # Each group holds as many pages as a series may keep at full score, so a
+        # rule that joins two groups lowers a page.
+        page = {"type": "source"}
+        run = {"type": "handoff", "kind": "run"}
+        session = {"type": "handoff", "kind": "session"}
+        groups = {
+            "Wiki/sources": page,
+            "Wiki/concepts": {"type": "concept"},
+            "Handoffs/bots/moss": run | {"bot": "moss"},
+            "Handoffs/bots/fern": run | {"bot": "fern"},
+            "Handoffs/projects/demo": session | {"project": "demo"},
+            "Handoffs/projects/other": session | {"project": "other"},
+        }
+        records = [
+            self.record(f"{folder}/{number}.md", "Digest 2026-06-01", **fields)
+            for folder, fields in groups.items()
+            for number in range(recall.SERIES_FULL_SCORE)
+        ]
+        records.append(self.record("Wiki/sources/scan.md", "Scan 2026-06-01", **page))
+        items = [(8.0, record) for record in records]
+        self.assertEqual({score for score, _path in self.spread(*items)}, {8.0})
+
+        extra = self.record("Handoffs/bots/moss/9.md", "Digest 2026-06-09", **run, bot="moss")
+        scores = {path: score for score, path in self.spread(*items, (8.0, extra))}
+        self.assertEqual([p for p, score in scores.items() if score < 8.0], [extra.path])
+
+    def test_a_number_that_is_not_a_date_forms_no_series(self) -> None:
+        for title in ("Model 12345-67-890", "Phone 0800-12-34", "Part 1234-56-78", "Note 7"):
+            with self.subTest(title=title):
+                items = [
+                    (8.0, self.record(f"Wiki/concepts/{number}.md", title))
+                    for number in range(4)
+                ]
+                self.assertEqual({score for score, _path in self.spread(*items)}, {8.0})
+
+    def test_a_new_tie_sorts_by_updated_then_path(self) -> None:
+        days = [
+            (8.0, self.record(f"Wiki/sources/{day}.md", f"Digest 2026-06-0{day}",
+                              updated=f"2026-06-0{day}"))
+            for day in (3, 2, 1)
+        ]
+        others = [
+            (4.0, self.record("Wiki/concepts/b.md", "B", updated="2026-06-02")),
+            (4.0, self.record("Wiki/concepts/a.md", "A", updated="2026-06-02")),
+        ]
+        paths = [path for _score, path in self.spread(*days, *others)]
+        self.assertEqual(
+            paths[2:], ["Wiki/concepts/a.md", "Wiki/concepts/b.md", "Wiki/sources/1.md"]
+        )
 
 
 class CacheTests(RecallTestCase):

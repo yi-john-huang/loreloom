@@ -157,6 +157,10 @@ class LoadingTests(RecallTestCase):
         (self.vault / "Wiki/entities").rmdir()
         symlink(self.vault / "Wiki/entities", outside)
         symlink(self.vault / "Wiki/concepts/inside.md", self.vault / kept)
+        write(self.vault, "Wiki/_review/draft.md", wiki_page("Draft", "Alpha.\n"))
+        symlink(
+            self.vault / "Wiki/concepts/review.md", self.vault / "Wiki/_review/draft.md"
+        )
 
         records, problems = recall.load_records(self.vault)
         self.assertEqual(
@@ -164,7 +168,10 @@ class LoadingTests(RecallTestCase):
         )
         self.assertEqual(
             {problem.path for problem in problems},
-            {"Wiki/concepts/file.md", "Wiki/entities/secret.md"},
+            {
+                "Wiki/concepts/file.md", "Wiki/concepts/review.md",
+                "Wiki/entities/secret.md",
+            },
         )
 
     def test_a_vault_behind_a_link_is_searched(self) -> None:
@@ -436,7 +443,9 @@ class SearchCommandTests(RecallTestCase):
 
     def test_a_value_that_is_not_a_date_counts_as_no_date(self) -> None:
         dated = self.page("Dated", "Synthetic.\n", title="Same", updated="2026-08-01")
-        for number, value in enumerate(("TBD", "true", "2026-9-1")):
+        for number, value in enumerate(
+            ("TBD", "true", "2026-9-1", "2026-09-01X10:00:00")
+        ):
             self.page(f"Bad {number}", "Synthetic.\n", title="Same", updated=value)
         self.assertEqual(self.ranked("synthetic")[0], dated)
         self.assertEqual(self.search("synthetic", "--since", "2026-07-01"), [dated])
@@ -447,6 +456,9 @@ class SearchCommandTests(RecallTestCase):
             self.page(name, updated=value.format("2026-07-01T01:00:00+08:00"))
         records, _problems = recall.load_records(self.vault)
         self.assertEqual({r.updated for r in records}, {"2026-06-30T17:00:00Z"})
+
+    def test_a_fraction_of_a_second_does_not_change_the_order(self) -> None:
+        self.assertEqual(recall._moment("2026-07-01T10:00:00.5Z"), "2026-07-01T10:00:00Z")
 
     def test_main_accepts_a_stream_that_has_no_encoding(self) -> None:
         self.page("Tea")
@@ -609,10 +621,13 @@ class CacheTests(RecallTestCase):
             "title": 3, "updated": ["x"], "tags": [1], "projects": "demo",
             "length": "9", "counts": {"alpha": 1.5},
         }
+        values = json.loads(good)["records"][page][2]
+        length = values[recall._RECORD_FIELDS.index("length")]
+        damage["counts "] = {"alpha": -3, "other": length + 3}
         for name, value in damage.items():
             with self.subTest(field=name):
                 document = json.loads(good)
-                position = recall._RECORD_FIELDS.index(name)
+                position = recall._RECORD_FIELDS.index(name.strip())
                 document["records"][page][2][position] = value
                 self.cache.write_text(json.dumps(document), encoding="utf-8")
                 self.assertEqual(recall.load_records(self.vault), expected)
@@ -938,6 +953,16 @@ class BriefTests(RecallTestCase):
                 text = self.brief(cwd=nested)
                 self.assertIn("Found it", text)
                 self.assertNotIn("hunter2", text)
+
+    def test_a_windows_path_and_an_encoded_name_are_read(self) -> None:
+        names = {
+            "C:\\repos\\demo\\.git": "demo",
+            "C:\\repos\\demo": "demo",
+            "https://example.com/team/my%20repo.git": "my repo",
+        }
+        for origin, name in names.items():
+            with self.subTest(origin=origin):
+                self.assertEqual(recall._origin_name(origin), name)
 
     def test_no_selector_outside_a_repository_is_a_usage_error(self) -> None:
         with mock.patch.dict(

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -142,6 +142,7 @@ def _text(value: Any) -> str | None:
     if value is None or isinstance(value, (dict, list)):
         return None
     if isinstance(value, datetime):
+        value = value.replace(microsecond=0)  # A fraction would break text order.
         if value.tzinfo is None:
             return value.isoformat()
         utc = value.astimezone(timezone.utc)
@@ -158,7 +159,7 @@ def _moment(value: Any) -> str | None:
     and sort in the same way.
     """
     text = _text(value)
-    if not text or not re.match(r"\d{4}-\d{2}-\d{2}", text):
+    if not text or not re.match(r"\d{4}-\d{2}-\d{2}(?:[T ]|\Z)", text):
         return None
     try:
         parse = date.fromisoformat if len(text) == 10 else datetime.fromisoformat
@@ -234,6 +235,7 @@ def _record_from_cache(path: str, values: list[Any]) -> Record:
         or type(data["length"]) is not int
         or not isinstance(counts, dict)
         or not set(map(type, counts.values())) <= {int}
+        or min(counts.values(), default=1) < 1
         or sum(counts.values()) != data["length"]
     ):
         raise ValueError(path)
@@ -292,24 +294,29 @@ def _note_paths(vault: Path) -> Iterable[Path]:
                 yield path
 
 
-def _path_problem(path: Path, relative: str, vault: Path, inside: dict) -> str | None:
+def _path_problem(
+    path: Path, relative: str, roots: list[Path], inside: dict[Path, bool]
+) -> str | None:
     """Say why a note must not be read, or return None.
 
-    A link may point to another place in the vault, but not out of it: the text
-    of a file that the owner did not put in the vault must not reach an agent.
-    `inside` remembers the answer for each folder.
+    A link may point to another note that recall searches, but nowhere else. The
+    text of a file outside the vault, or of a page that waits for review, must
+    not reach an agent. `inside` remembers the answer for each folder.
     """
+
+    def searchable(place: Path) -> bool:
+        real = place.resolve()
+        return any(real.is_relative_to(root) for root in roots)
+
     try:
         relative.encode("utf-8")
     except UnicodeEncodeError:
         return "file name is not valid UTF-8"
     folder = path.parent
     if folder not in inside:
-        inside[folder] = folder.resolve().is_relative_to(vault)
-    if not inside[folder] or (
-        path.is_symlink() and not path.resolve().is_relative_to(vault)
-    ):
-        return "a symbolic link leaves the vault"
+        inside[folder] = searchable(folder)
+    if not inside[folder] or (path.is_symlink() and not searchable(path)):
+        return "a symbolic link leaves the folders that recall searches"
     return None
 
 
@@ -321,10 +328,11 @@ def load_records(vault: Path) -> tuple[list[Record], list[Problem]]:
     entries: dict[str, Any] = {}
     newest_cacheable = time.time_ns() - CACHE_SETTLE_NS
     real_vault = vault.resolve()
+    roots = [real_vault / folder for folder in SEARCH_FOLDERS]
     inside: dict[Path, bool] = {}
     for path in _note_paths(vault):
         relative = vaultlib.to_posix(path.relative_to(vault))
-        reason = _path_problem(path, relative, real_vault, inside)
+        reason = _path_problem(path, relative, roots, inside)
         if reason:
             problems.append(Problem(relative, reason))
             continue
@@ -519,8 +527,10 @@ def _origin_name(origin: str) -> str:
             return ""
     else:
         path = re.split(r"[?#]", origin)[0]
-    path = path.rstrip("/\\").removesuffix("/.git").removesuffix(".git")
-    return re.split(r"[/\\:@]", path)[-1]
+    path = vaultlib.to_posix(path).rstrip("/")
+    path = path.removesuffix("/.git").removesuffix(".git")
+    name = re.split(r"[/:@]", path)[-1]
+    return unquote(name) if "://" in origin else name
 
 
 def repository_name(folder: Path) -> str:

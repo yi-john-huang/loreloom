@@ -134,6 +134,25 @@ class RankingTests(RecallTestCase):
         titled = self.page("Kyoto", "A city.\n")
         self.assertEqual(self.ranked("kyoto")[0], titled)
 
+    def test_a_rare_word_counts_more_than_common_words(self) -> None:
+        for number in range(30):
+            self.page(f"Filler {number}", "Where do I put it when it is late?\n" * 2)
+        rare = self.page("Rare", "Savings stay in the bank.\n" + "Plain text here. " * 20)
+        self.assertEqual(self.ranked("where do I put it when savings is late")[0], rare)
+
+    def test_a_page_about_the_subject_beats_daily_pages_that_mention_it(self) -> None:
+        for day in range(1, 29):
+            self.page(
+                f"Log {day}", "Sailboat mooring.\n" * 9,
+                title="Harbor log", summary="Boats of the day.",
+                updated=f"2026-06-{day:02}",
+            )
+        target = self.page(
+            "Sailboat mooring", "Fill in the form at the pier. " * 20 + "\n",
+            updated="2026-01-01",
+        )
+        self.assertEqual(self.ranked("sailboat mooring")[0], target)
+
     def test_ties_sort_by_updated_then_path_and_repeat(self) -> None:
         body = "Identical words.\n"
         old = self.page("a", body, title="Same", updated="2026-01-01")
@@ -493,6 +512,45 @@ class SearchCommandTests(RecallTestCase):
         self.assertEqual(document["results"][0]["title"], "Tea \x9b31m \u202e")
         problem = str(recall.Problem("Wiki/\x1b[31m.md", "bad\x9b"))
         self.assertTrue(problem.isprintable(), ascii(problem))
+
+
+    def test_daily_pages_of_one_series_do_not_fill_the_top(self) -> None:
+        for day in range(1, 21):
+            self.page(f"Harbor scan 2026-06-{day:02}", "Sailboat news. " * 9 + "\n")
+        for name in ("Pier 1", "Pier 2"):
+            self.page(name, "Sailboat news from the long pier.\n")
+        write(self.vault, "Handoffs/projects/demo/a.md", handoff("Other"))
+        found = self.search("sailboat news", "--limit", "5")
+        self.assertIn("Wiki/concepts/Harbor scan", found[0])
+        self.assertIn("Wiki/concepts/Pier 1.md", found)
+        self.assertIn("Wiki/concepts/Pier 2.md", found)
+        # No page is lost, and a filter does not count the pages that it removes.
+        self.assertEqual(len(self.search("sailboat news", "--limit", "50")), 22)
+
+    def test_the_best_day_of_a_series_stays_first(self) -> None:
+        for day in range(1, 21):
+            self.page(f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n")
+        day = self.page("Harbor scan 2026-06-07", "Sailboat news. The lamp broke.\n")
+        self.page("Sailboat", "All about it.\n")
+        write(self.vault, "Handoffs/projects/demo/a.md", handoff("Other"))
+        self.assertEqual(self.search("sailboat news lamp broke")[0], day)
+
+    def test_a_filter_removes_pages_before_the_series_is_counted(self) -> None:
+        for day in range(1, 21):
+            self.page(
+                f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n",
+                updated=f"2026-06-{day:02}",
+            )
+        result = self.run_cli("recall", "search", "sailboat", "--json")
+        full = json.loads(result.stdout)["results"][0]["score"]
+        for day in range(1, 20):
+            self.page(
+                f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n",
+                updated=f"2026-06-{day:02}", status="evergreen",
+            )
+        result = self.run_cli("recall", "search", "sailboat", "--status", "draft", "--json")
+        results = json.loads(result.stdout)["results"]
+        self.assertEqual([item["score"] for item in results], [full])
 
 
 class CacheTests(RecallTestCase):

@@ -29,7 +29,8 @@ query -> file-answer -> Wiki/synthesis
 
 - **`Sources/` and `Assets/`** hold raw evidence. An agent may add a new raw file. It never changes an existing one.
 - **`Wiki/`** holds the pages that the agent writes: one summary per Source, entity pages, concept pages, and synthesis pages. Each page has six frontmatter fields and cites its sources.
-- **`index.md`** lists every Wiki page with a one-sentence summary. An agent reads it first on every ingest and every query. There is no vector database and no RAG.
+- **`index.md`** lists every Wiki page with a one-sentence summary. People browse it; agents do not read it in full.
+- **Recall** (`scripts/loreloom.py recall`) is a local ranked keyword search over Wiki pages and handoffs. An agent runs it first on every ingest and every query. There is no vector database and no RAG.
 - **`log.md`** is the append-only history. It records each ingest, filed answer, lint repair, and migration, and it lists the pages that wait for the owner.
 - **Auto-accept rule.** A page with high confidence, no numeric claim, and no contradiction gets `status: reviewed` directly. Every other page stays a draft, or goes to `Wiki/_review/`, and gets a `Needs review:` line in `log.md`. `scripts/ingest_gate.py` applies the rule.
 - **Owner role.** The owner reviews the exceptions, resolves contradictions, and is the only one who sets `status: evergreen`.

@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""One entry point for the loreloom tools.
+
+Run it from any folder: uv run --project <vault> python <vault>/scripts/loreloom.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import recall  # noqa: E402
+import vaultlib  # noqa: E402
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="loreloom", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    recall.add_commands(commands)
+    return parser
+
+
+def main(arguments: list[str] | None = None) -> int:
+    # Notes hold Chinese and Japanese text; the Windows console default cannot print it.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # A caller may pass its own stream.
+            stream.reconfigure(encoding="utf-8")
+    options = build_parser().parse_args(arguments)
+    try:
+        return options.run(options)
+    except vaultlib.ToolError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return error.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

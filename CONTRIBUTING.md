@@ -45,6 +45,8 @@ scripts/check_local.sh --portability   # also the Python 3.11 and 3.13 core gate
 | Wiki lint | `scripts/lint_wiki.py` |
 | Tests | `python -m unittest discover -s tests` |
 
+The speed tests for recall depend on the machine, so the suite skips them. Set `LORELOOM_SPEED_TESTS=1` to include them when your change touches `scripts/recall.py`.
+
 Run `--portability` when your change touches the portable core: `scripts/doctor_vault.py`, `validate_vault.py`, `ingest_gate.py`, `lint_wiki.py`, `migrate_knowledge_to_wiki.py`, `jev_advisory.py`, `schemas/`, `pyproject.toml`, `uv.lock`, or `.python-version`. For Python 3.11 and 3.13 it runs the doctor, both validation modes, and the four portable test modules.
 
 One machine covers only its own operating system. The old CI matrix ran Ubuntu, macOS, and Windows with Python 3.11 and 3.13. The script cannot reproduce the other two systems. Contributors on macOS or Windows (Git Bash or WSL) run `scripts/check_local.sh --portability` on that system.

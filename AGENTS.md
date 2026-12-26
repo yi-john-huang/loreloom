@@ -37,8 +37,9 @@ Route repeatable work through the narrowest matching repository skill.
 
 Default lightweight skills:
 
+- `$recall` to find Wiki pages and handoffs with a ranked search; use it as the first lookup step;
 - `$ingest` to turn one source into pages under `Wiki/` and update `index.md` and `log.md`;
-- `$query` to answer from the vault with citations, starting from `index.md`;
+- `$query` to answer from the vault with citations, starting from a recall search;
 - `$file-answer` to save a good answer as a page in `Wiki/synthesis/`;
 - `$lint` for a read-only Wiki health report.
 

@@ -9,9 +9,15 @@ Turn the answer that the owner wants to keep into one synthesis page.
 
 ## Steps
 
-1. Read `CLAUDE.md` and `index.md`. Read the sdd-mcp `output-clarity-ladder` skill (`~/.claude/skills/output-clarity-ladder/SKILL.md`; source: https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md) before you write prose. For Traditional Chinese prose, also read its `references/zh-TW.md`.
+1. Read `CLAUDE.md`. Read the sdd-mcp `output-clarity-ladder` skill (`~/.claude/skills/output-clarity-ladder/SKILL.md`; source: https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md) before you write prose. For Traditional Chinese prose, also read its `references/zh-TW.md`.
 2. Identify the answer to file. Use the most recent answer unless the owner names another one. Keep its claims and citations. Do not add new claims.
-3. Check `index.md` and `Wiki/synthesis/` for a page that answers the same question. Update that page when one exists and it does not have `status: evergreen` or `reviewed_by: owner`. Otherwise create a new page.
+3. Search for a page that answers the same question. Do not read the whole index.
+
+   ```sh
+   uv run --locked python scripts/loreloom.py recall search "<key terms>" --type wiki
+   ```
+
+   Update that page when one exists and it does not have `status: evergreen` or `reviewed_by: owner`. Otherwise create a new page.
 4. Write `Wiki/synthesis/<Title>.md`. Use a short title that names the question or topic. Use this shape:
 
    ```markdown

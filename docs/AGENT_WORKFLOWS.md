@@ -4,12 +4,13 @@ Agent workflows are small, reviewable transformations. They are not an unattende
 
 ## Lightweight flow (default)
 
-The default flow has three core actions and one helper. [`CLAUDE.md`](../CLAUDE.md) holds the rules, and each action is a skill under `.agents/skills/`.
+The default flow has three core actions and two helpers. [`CLAUDE.md`](../CLAUDE.md) holds the rules, and each action is a skill under `.agents/skills/`.
 
 | Skill | Reads | Writes | Owner checkpoint |
 |---|---|---|---|
-| `$ingest` | `index.md`, one source, related Wiki pages | Wiki pages, `index.md`, `log.md`; a new raw file in `Sources/` when the source is a URL or pasted text | Only pages that fail the auto-accept rule |
-| `$query` | `index.md`, Wiki pages, cited Sources | Nothing | Whether to file the answer |
+| `$recall` | Search results or a brief, then the matching records | Nothing | None |
+| `$ingest` | One source, and the related Wiki pages from a recall search | Wiki pages, `index.md`, `log.md`; a new raw file in `Sources/` when the source is a URL or pasted text | Only pages that fail the auto-accept rule |
+| `$query` | The Wiki pages from a recall search, cited Sources | Nothing | Whether to file the answer |
 | `$file-answer` | The answer in the conversation | One page in `Wiki/synthesis/`, links, `index.md`, `log.md` | Only when the page fails the auto-accept rule |
 | `$lint` | Every Wiki page, `index.md`, `log.md` | Nothing in the report pass | Before any repair |
 

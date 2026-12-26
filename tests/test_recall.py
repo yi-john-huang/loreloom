@@ -519,38 +519,88 @@ class SearchCommandTests(RecallTestCase):
             self.page(f"Harbor scan 2026-06-{day:02}", "Sailboat news. " * 9 + "\n")
         for name in ("Pier 1", "Pier 2"):
             self.page(name, "Sailboat news from the long pier.\n")
-        write(self.vault, "Handoffs/projects/demo/a.md", handoff("Other"))
         found = self.search("sailboat news", "--limit", "5")
         self.assertIn("Wiki/concepts/Harbor scan", found[0])
         self.assertIn("Wiki/concepts/Pier 1.md", found)
         self.assertIn("Wiki/concepts/Pier 2.md", found)
-        # No page is lost, and a filter does not count the pages that it removes.
+        # No page is lost.
         self.assertEqual(len(self.search("sailboat news", "--limit", "50")), 22)
-
-    def test_the_best_day_of_a_series_stays_first(self) -> None:
-        for day in range(1, 21):
-            self.page(f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n")
-        day = self.page("Harbor scan 2026-06-07", "Sailboat news. The lamp broke.\n")
-        self.page("Sailboat", "All about it.\n")
-        write(self.vault, "Handoffs/projects/demo/a.md", handoff("Other"))
-        self.assertEqual(self.search("sailboat news lamp broke")[0], day)
 
     def test_a_filter_removes_pages_before_the_series_is_counted(self) -> None:
         for day in range(1, 21):
             self.page(
                 f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n",
-                updated=f"2026-06-{day:02}",
+                updated=f"2026-06-{day:02}", status="draft" if day == 1 else "reviewed",
             )
-        result = self.run_cli("recall", "search", "sailboat", "--json")
-        full = json.loads(result.stdout)["results"][0]["score"]
-        for day in range(1, 20):
-            self.page(
-                f"Harbor scan 2026-06-{day:02}", "Sailboat news.\n",
-                updated=f"2026-06-{day:02}", status="evergreen",
-            )
+        records, _problems = recall.load_records(self.vault)
+        full = round(recall.rank(records, "sailboat")[0][0], 4)
         result = self.run_cli("recall", "search", "sailboat", "--status", "draft", "--json")
         results = json.loads(result.stdout)["results"]
         self.assertEqual([item["score"] for item in results], [full])
+
+
+class SeriesTests(unittest.TestCase):
+    """The rule for daily pages, on records with a known score."""
+
+    def spread(self, *items: tuple[float, recall.Record]) -> list[tuple[float, str]]:
+        return [
+            (score, record.path) for score, record in recall.spread_series(list(items))
+        ]
+
+    def record(self, path: str, title: str, **fields) -> recall.Record:
+        return recall.Record(path=path, title=title, **fields)
+
+    def test_the_two_best_days_keep_their_score_and_later_ones_lose_half(self) -> None:
+        days = [
+            (8.0, self.record(f"Wiki/sources/{day}.md", f"Digest 2026-06-0{day}"))
+            for day in range(1, 6)
+        ]
+        self.assertEqual(
+            [score for score, _path in self.spread(*days)], [8.0, 8.0, 4.0, 2.0, 1.0]
+        )
+
+    def test_only_pages_of_the_same_kind_and_owner_form_a_series(self) -> None:
+        title = "Digest 2026-06-01"
+        page = {"type": "source"}
+        run = {"type": "handoff", "kind": "run"}
+        records = [
+            self.record("Wiki/sources/1.md", title, **page),
+            self.record("Wiki/sources/2.md", title, **page),
+            self.record("Wiki/sources/3.md", title, **page),
+            self.record("Handoffs/bots/moss/1.md", title, bot="moss", **run),
+            self.record("Handoffs/bots/fern/1.md", title, bot="fern", **run),
+            self.record(
+                "Handoffs/projects/demo/1.md", title, type="handoff", kind="session",
+                project="demo",
+            ),
+        ]
+        scores = {path: score for score, path in self.spread(*((8.0, r) for r in records))}
+        self.assertEqual(scores.pop("Wiki/sources/3.md"), 4.0)
+        self.assertEqual(set(scores.values()), {8.0})
+
+    def test_a_number_that_is_not_a_date_forms_no_series(self) -> None:
+        for title in ("Model 12345-67-890", "Phone 0800-12-34", "Part 1234-56-78", "Note 7"):
+            with self.subTest(title=title):
+                items = [
+                    (8.0, self.record(f"Wiki/concepts/{number}.md", title))
+                    for number in range(4)
+                ]
+                self.assertEqual({score for score, _path in self.spread(*items)}, {8.0})
+
+    def test_a_new_tie_sorts_by_updated_then_path(self) -> None:
+        days = [
+            (8.0, self.record(f"Wiki/sources/{day}.md", f"Digest 2026-06-0{day}",
+                              updated=f"2026-06-0{day}"))
+            for day in (3, 2, 1)
+        ]
+        others = [
+            (4.0, self.record("Wiki/concepts/b.md", "B", updated="2026-06-02")),
+            (4.0, self.record("Wiki/concepts/a.md", "A", updated="2026-06-02")),
+        ]
+        paths = [path for _score, path in self.spread(*days, *others)]
+        self.assertEqual(
+            paths[2:], ["Wiki/concepts/a.md", "Wiki/concepts/b.md", "Wiki/sources/1.md"]
+        )
 
 
 class CacheTests(RecallTestCase):

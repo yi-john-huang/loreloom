@@ -76,9 +76,13 @@ FIELD_WEIGHTS = {
 }  # The body has weight 1.
 
 # Pages of a daily series, such as "Digest 2026-06-01", repeat the same words. The
-# best one keeps its score, and each further one counts this much of the one before.
+# best pages keep their score, so an event and its follow-up are both found. From
+# the next one on, the score is multiplied by the decay once more for each page.
+SERIES_FULL_SCORE = 2
 SERIES_DECAY = 0.5
-_SERIES_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_SERIES_DATE_RE = re.compile(
+    r"(?<!\d)\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)"
+)
 
 # The iteration mark, kana without the middle dot and the separate voicing marks,
 # and the unified ideographs with their extensions. The text is NFKC first, so
@@ -384,6 +388,13 @@ def _matching_tokens(term: str, vocabulary: Iterable[str]) -> set[str]:
     return {term}
 
 
+def _sort_best_first(results: list[tuple[float, Record]]) -> None:
+    """Sort by score, then by the newest date, then by path."""
+    results.sort(key=lambda item: item[1].path)
+    results.sort(key=lambda item: item[1].updated or "", reverse=True)
+    results.sort(key=lambda item: item[0], reverse=True)
+
+
 def rank(records: list[Record], query: str) -> list[tuple[float, Record]]:
     """Return matching records as (score, record), best first."""
     terms = list(dict.fromkeys(tokenize(query)))
@@ -437,9 +448,7 @@ def rank(records: list[Record], query: str) -> list[tuple[float, Record]]:
         for position, record in enumerate(records)
         if covered[position]
     ]
-    ranked.sort(key=lambda item: item[1].path)
-    ranked.sort(key=lambda item: item[1].updated or "", reverse=True)
-    ranked.sort(key=lambda item: item[0], reverse=True)
+    _sort_best_first(ranked)
     return ranked
 
 
@@ -448,17 +457,22 @@ def spread_series(
 ) -> list[tuple[float, Record]]:
     """Lower the further pages of a daily series, so one series cannot fill the top.
 
-    Pages belong to one series when their titles differ only in the date.
+    Pages belong to one series when they have the same kind and the same owner,
+    and their titles differ only in the date.
     """
-    seen: Counter[str] = Counter()
+    seen: Counter[tuple[Any, ...]] = Counter()
     spread = []
     for score, record in ranked:
         name, dates = _SERIES_DATE_RE.subn("", record.title or "")
         if dates:
-            score *= SERIES_DECAY ** seen[name]
-            seen[name] += 1
+            series = (
+                record.is_handoff, record.type, record.kind, record.project,
+                record.bot, name,
+            )
+            seen[series] += 1
+            score *= SERIES_DECAY ** max(0, seen[series] - SERIES_FULL_SCORE)
         spread.append((score, record))
-    spread.sort(key=lambda item: item[0], reverse=True)
+    _sort_best_first(spread)
     return spread
 
 

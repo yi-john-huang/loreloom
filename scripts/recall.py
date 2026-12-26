@@ -457,18 +457,15 @@ def spread_series(
 ) -> list[tuple[float, Record]]:
     """Lower the further pages of a daily series, so one series cannot fill the top.
 
-    Pages belong to one series when they have the same kind and the same owner,
-    and their titles differ only in the date.
+    Pages belong to one series when they have the same type and the same owner (a
+    project or a bot), and their titles differ only in the date.
     """
     seen: Counter[tuple[Any, ...]] = Counter()
     spread = []
     for score, record in ranked:
         name, dates = _SERIES_DATE_RE.subn("", record.title or "")
         if dates:
-            series = (
-                record.is_handoff, record.type, record.kind, record.project,
-                record.bot, name,
-            )
+            series = (record.type, record.project, record.bot, name)
             seen[series] += 1
             score *= SERIES_DECAY ** max(0, seen[series] - SERIES_FULL_SCORE)
         spread.append((score, record))

@@ -559,24 +559,32 @@ class SeriesTests(unittest.TestCase):
             [score for score, _path in self.spread(*days)], [8.0, 8.0, 4.0, 2.0, 1.0]
         )
 
-    def test_only_pages_of_the_same_kind_and_owner_form_a_series(self) -> None:
-        title = "Digest 2026-06-01"
+    def test_only_pages_of_the_same_type_owner_and_title_form_a_series(self) -> None:
+        # Each group holds as many pages as a series may keep at full score, so a
+        # rule that joins two groups lowers a page.
         page = {"type": "source"}
         run = {"type": "handoff", "kind": "run"}
+        session = {"type": "handoff", "kind": "session"}
+        groups = {
+            "Wiki/sources": page,
+            "Wiki/concepts": {"type": "concept"},
+            "Handoffs/bots/moss": run | {"bot": "moss"},
+            "Handoffs/bots/fern": run | {"bot": "fern"},
+            "Handoffs/projects/demo": session | {"project": "demo"},
+            "Handoffs/projects/other": session | {"project": "other"},
+        }
         records = [
-            self.record("Wiki/sources/1.md", title, **page),
-            self.record("Wiki/sources/2.md", title, **page),
-            self.record("Wiki/sources/3.md", title, **page),
-            self.record("Handoffs/bots/moss/1.md", title, bot="moss", **run),
-            self.record("Handoffs/bots/fern/1.md", title, bot="fern", **run),
-            self.record(
-                "Handoffs/projects/demo/1.md", title, type="handoff", kind="session",
-                project="demo",
-            ),
+            self.record(f"{folder}/{number}.md", "Digest 2026-06-01", **fields)
+            for folder, fields in groups.items()
+            for number in range(recall.SERIES_FULL_SCORE)
         ]
-        scores = {path: score for score, path in self.spread(*((8.0, r) for r in records))}
-        self.assertEqual(scores.pop("Wiki/sources/3.md"), 4.0)
-        self.assertEqual(set(scores.values()), {8.0})
+        records.append(self.record("Wiki/sources/scan.md", "Scan 2026-06-01", **page))
+        items = [(8.0, record) for record in records]
+        self.assertEqual({score for score, _path in self.spread(*items)}, {8.0})
+
+        extra = self.record("Handoffs/bots/moss/9.md", "Digest 2026-06-09", **run, bot="moss")
+        scores = {path: score for score, path in self.spread(*items, (8.0, extra))}
+        self.assertEqual([p for p, score in scores.items() if score < 8.0], [extra.path])
 
     def test_a_number_that_is_not_a_date_forms_no_series(self) -> None:
         for title in ("Model 12345-67-890", "Phone 0800-12-34", "Part 1234-56-78", "Note 7"):

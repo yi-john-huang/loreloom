@@ -49,12 +49,17 @@ def _hash_file(path: Path) -> str:
 
 
 def _hash_folder(folder: Path) -> str:
-    total = hashlib.sha256()
+    """Hash every entry, also an empty folder and a link that the owner added."""
+    entries = []
     for path in sorted(folder.rglob("*")):
-        if path.is_file():
-            name = path.relative_to(folder).as_posix()
-            total.update(f"{name}\0{_hash_file(path)}\n".encode("utf-8", "surrogateescape"))
-    return total.hexdigest()
+        if path.is_symlink():  # A copy holds no link, so each link is the owner's.
+            kind, content = "link", ""
+        elif path.is_file():
+            kind, content = "file", _hash_file(path)
+        else:  # A folder, or a pipe, which must not be read.
+            kind, content = "other", ""
+        entries.append([kind, path.relative_to(folder).as_posix(), content])
+    return hashlib.sha256(json.dumps(entries).encode("ascii")).hexdigest()
 
 
 def _is_unchanged(item: dict[str, str]) -> bool:

@@ -338,6 +338,32 @@ class CopyTests(InstallCase):
         self.assertIn("recall", self.install("--uninstall", code=1))
         self.assertTrue(note.is_file())
 
+    @unittest.skipIf(WINDOWS, "makes links")
+    def test_each_kind_of_change_by_the_owner_is_seen(self) -> None:
+        skill = self.skill("recall")
+        same = write(self.root, "same.md", (
+            self.vault / ".agents/skills/recall/SKILL.md").read_text(encoding="utf-8"))
+
+        def link_with_the_same_content() -> None:
+            (skill / "SKILL.md").unlink()
+            (skill / "SKILL.md").symlink_to(same)
+
+        changes = {
+            "empty folder": lambda: (skill / "empty").mkdir(),
+            "link to a folder": lambda: (skill / "notes").symlink_to(self.root),
+            "broken link": lambda: (skill / "later").symlink_to(self.root / "missing"),
+            "link with the same content": link_with_the_same_content,
+            "new name": lambda: (skill / "SKILL.md").rename(skill / "MINE.md"),
+        }
+        for name, change in changes.items():
+            with self.subTest(change=name):
+                self.install(links=False)
+                change()
+                before = snapshot(skill)
+                self.assertIn("recall", self.install("--uninstall", code=1))
+                self.assertEqual(snapshot(skill), before)
+                shutil.rmtree(skill)
+
 
 class HookTests(InstallCase):
     """The installer adds one entry to a settings file that belongs to the owner."""

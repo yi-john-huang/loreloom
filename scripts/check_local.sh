@@ -5,7 +5,7 @@
 #   scripts/check_local.sh --portability   also run the Python 3.11 and 3.13 core gates
 #   scripts/check_local.sh --help          show this text
 #
-# Gates: uv sync, doctor, validate daily, validate strict, lint_wiki, full unittest suite.
+# Gates: uv sync, handoff guard, doctor, validate daily and strict, lint_wiki, full unittest suite.
 # Every gate blocks. Strict validation is a gate, as it was in the removed CI.
 # The script never changes your Git remotes, config, index, or tracked files.
 # --portability runs on this machine's OS only. Run it on macOS and on Windows
@@ -191,11 +191,25 @@ run_doctor() {
   esac
 }
 
+# Fail when this branch tracks a handoff, or when a vault that has handoffs off holds
+# their branch. The public framework ships them off.
+run_handoff_guard() {
+  local vault="${1:-$root}"
+  uv run --locked python -I -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from vaultlib import handoff_guard
+sys.exit("\n".join(handoff_guard(Path(sys.argv[2]))) or 0)
+' "$root/scripts" "$vault"
+}
+
 run_default_gates() {
   # The sync gate is fatal: every other gate needs the locked environment.
   run_gate "uv sync --locked --dev" uv sync --locked --dev --quiet
   if [ -n "$failed" ]; then finish; fi
 
+  run_gate "handoff guard" run_handoff_guard
   run_gate "doctor_vault" run_doctor
   run_gate "validate_vault --mode daily" uv run --locked python scripts/validate_vault.py --mode daily
   run_gate "validate_vault --mode strict" uv run --locked python scripts/validate_vault.py --mode strict
@@ -210,7 +224,7 @@ run_portability() {
     run_gate "portability py$py: doctor_vault" run_doctor "$py"
     run_gate "portability py$py: validate daily" uv run --locked --python "$py" python scripts/validate_vault.py --mode daily
     run_gate "portability py$py: validate strict" uv run --locked --python "$py" python scripts/validate_vault.py --mode strict
-    run_gate "portability py$py: portable tests" uv run --locked --python "$py" python -m unittest tests.test_doctor_vault tests.test_validate_vault tests.test_jev_advisory tests.test_lightweight_flow
+    run_gate "portability py$py: portable tests" uv run --locked --python "$py" python -m unittest tests.test_contracts tests.test_doctor_vault tests.test_handoff tests.test_handoff_transport tests.test_jev_advisory tests.test_lightweight_flow tests.test_recall tests.test_validate_vault tests.test_vaultlib
   done
   # Switching interpreters rebuilt .venv. Restore the .python-version environment.
   run_gate "restore default environment" uv sync --locked --dev --quiet

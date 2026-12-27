@@ -16,6 +16,10 @@ from unittest import mock
 
 from scripts import validate_vault
 
+from tests.vault_fixtures import handoff, make_vault, wiki_page, write
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+
 
 class LocalToolExclusionTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -2169,6 +2173,165 @@ class JevSidecarValidationTests(unittest.TestCase):
         self.assertFalse(any("jev_advisory" in name for name in imported))
         self.assertNotIn("JEV_API_KEY", source)
         self.assertNotIn("LORELOOM_JEV_ENABLED", source)
+
+
+class HandoffValidationTests(unittest.TestCase):
+    """Handoffs are checked when their branch is checked out, and skipped otherwise."""
+
+    SESSION = "Handoffs/projects/demo/1.md"
+    RUN = "Handoffs/bots/demo-bot/2.md"
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repo = make_vault(Path(temporary.name).resolve() / "vault")
+        patcher = mock.patch.object(validate_vault, "ROOT", self.repo)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("frontmatter.schema.json", "wiki-page.schema.json", "handoff.schema.json"):
+            (self.repo / "schemas").mkdir(exist_ok=True)
+            shutil.copy(REPOSITORY / "schemas" / name, self.repo / "schemas" / name)
+        self.page = "Wiki/concepts/Tea.md"
+        write(self.repo, "Sources/Raw clip.md", "Raw.\n")
+        write(self.repo, "index.md", "- [[Wiki/concepts/Tea]]\n")
+        self.cite("Handoffs/projects/demo/1")
+
+    def cite(self, target: str) -> None:
+        text = wiki_page("Tea", f"See [[{target}]].\n")
+        write(self.repo, self.page, text.replace("Sources/Raw clip", target))
+
+    def add_handoffs(self) -> None:
+        write(self.repo, self.SESSION, handoff("Session", body="See [[Nothing here]].\n"))
+        write(self.repo, self.RUN, handoff("Run", kind="run", owner="demo-bot"))
+
+    def validate(self, mode: str = "daily") -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = validate_vault.main(["--mode", mode])
+        return code, output.getvalue()
+
+    def test_valid_handoffs_give_no_error_and_no_warning(self) -> None:
+        self.add_handoffs()
+        code, output = self.validate()
+        self.assertEqual(code, 0, output)
+        self.assertIn("2 handoffs", output)
+        self.assertNotIn("warning", output)
+        self.assertNotIn("Handoffs/", output)
+
+    def test_a_page_that_cites_a_handoff_passes_without_the_checkout(self) -> None:
+        code, output = self.validate()
+        self.assertEqual(code, 0, output)
+        self.assertIn("handoffs skipped: no checkout", output)
+        self.assertNotIn("unresolved", self.validate("strict")[1])
+        self.assertNotIn("source must be", self.validate("strict")[1])
+
+    def test_a_wrong_link_fails_with_the_checkout(self) -> None:
+        self.add_handoffs()
+        self.cite("Handoffs/projects/demo/9")
+        code, output = self.validate()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{self.page}: unresolved wikilink [[Handoffs/projects/demo/9]]", output)
+
+    def test_a_short_handoff_link_fails_in_both_cases(self) -> None:
+        self.cite("1")
+        self.assertIn("unresolved wikilink [[1]]", self.validate()[1])
+        self.add_handoffs()
+        self.assertIn("unresolved wikilink [[1]]", self.validate()[1])
+
+    def test_a_project_with_the_name_of_an_excluded_folder_is_checked(self) -> None:
+        write(self.repo, "Handoffs/projects/docs/1.md", handoff("Docs", owner="docs"))
+        self.cite("Handoffs/projects/docs/1")
+        code, output = self.validate()
+        self.assertEqual(code, 0, output)
+        self.assertIn("1 handoffs", output)
+
+    def test_each_defect_is_one_error_with_the_path_and_the_field(self) -> None:
+        self.add_handoffs()
+        common = {
+            "kind": ("kind: ", "kind: note\nold: "),
+            "title": ("title: ", "old: "),
+            "agent": ("agent: ", "old: "),
+            "status": ("status: open", "status: done"),
+            "created": ("created: ", "created: yesterday\nold: "),
+            "updated": ("updated: ", "old: "),
+            "allowed_patterns": ("type: ", "allowed_patterns: [jwt]\ntype: "),
+        }
+        cases = {
+            self.SESSION: common | {
+                "project": ("project: demo", "project: other"),
+                "repository": ("repository: ", "old: "),
+                "branch": ("branch: ", "old: "),
+                "commit": ("commit: 0123abc", "commit: main"),
+                "dirty": ("dirty: false", "dirty: maybe"),
+                "bot": ("type: ", "bot: demo-bot\ntype: "),
+            },
+            self.RUN: common | {
+                "bot": ("bot: demo-bot", "bot: other"),
+                "run_id": ("run_id: ", "old: "),
+                "routine": ("routine: ", "old: "),
+                "vault_commit": ("vault_commit: 0123abc", "vault_commit: 0123ab"),
+                "project": ("type: ", "project: demo\ntype: "),
+            },
+        }
+        for name, defects in cases.items():
+            good = (self.repo / name).read_text(encoding="utf-8")
+            for field, (old, new) in defects.items():
+                with self.subTest(name=name, field=field):
+                    write(self.repo, name, good.replace(old, new, 1))
+                    errors = validate_vault.handoff_errors()
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertTrue(errors[0].startswith(f"{name}: "), errors)
+                    self.assertIn(field, errors[0].removeprefix(f"{name}: "))
+                    self.assertEqual(self.validate()[0], 1)
+            write(self.repo, name, good)
+        self.assertEqual(validate_vault.handoff_errors(), [])
+
+    def test_a_handoff_in_the_wrong_place_is_an_error(self) -> None:
+        for name, text in {
+            "Handoffs/projects/loose.md": handoff("Loose"),
+            "Handoffs/projects/demo/deep/1.md": handoff("Deep"),
+            "Handoffs/bots/demo/1.md": handoff("Session under bots"),
+            "Handoffs/projects/demo-bot/1.md": handoff("Run", kind="run", owner="demo-bot"),
+        }.items():
+            with self.subTest(name=name):
+                path = write(self.repo, name, text)
+                (error,) = validate_vault.handoff_errors()
+                self.assertTrue(error.startswith(f"{name}: "), error)
+                path.unlink()
+
+    def test_an_unreadable_handoff_does_not_stop_the_validation(self) -> None:
+        self.add_handoffs()
+        folder = self.repo / "Handoffs/projects/demo"
+        (folder / "bytes.md").write_bytes(b"---\ntype: handoff\n\xff\n---\n")
+        write(folder, "empty.md", "")
+        write(folder, "yaml.md", "---\ntype: [\n---\n")
+        write(folder, "date.md", handoff("Date", created="2026-13-45T99:00:00Z"))
+        write(folder, "zlast.md", handoff("Last", status="done"))
+        errors = validate_vault.handoff_errors()
+        self.assertEqual(
+            [error.split(": ")[0].rpartition("/")[2] for error in errors],
+            ["bytes.md", "date.md", "empty.md", "yaml.md", "zlast.md"],
+        )
+        self.assertEqual(self.validate()[0], 1)
+
+    def test_a_page_with_an_impossible_date_does_not_stop_the_validation(self) -> None:
+        write(self.repo, self.page, wiki_page("Tea", updated="2026-13-45"))
+        code, output = self.validate()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{self.page}: invalid YAML", output)
+
+    def test_text_that_a_terminal_obeys_is_not_printed(self) -> None:
+        text = handoff("Bad", owner='"\\e[31mBAD"')
+        write(self.repo, self.SESSION, text)
+        errors = validate_vault.handoff_errors()
+        self.assertTrue(errors)
+        self.assertNotIn("\x1b", "".join(errors))
+
+    def test_a_missing_schema_is_an_error(self) -> None:
+        self.add_handoffs()
+        (self.repo / "schemas/handoff.schema.json").unlink()
+        (error,) = validate_vault.handoff_errors()
+        self.assertIn("schemas/handoff.schema.json", error)
 
 
 if __name__ == "__main__":

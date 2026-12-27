@@ -110,6 +110,16 @@ def normalize_github_remote(value: str) -> tuple[str, str] | None:
     return host, repository
 
 
+# A hook or another worktree can leave these set. Git would then answer for another
+# repository. vaultlib.run_git() removes the same ones.
+GIT_LOCATION_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_NAMESPACE",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+)
+
+
 def _run(root: Path, args: Sequence[str], *, input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
@@ -119,6 +129,10 @@ def _run(root: Path, args: Sequence[str], *, input_bytes: bytes | None = None) -
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
+            env={
+                name: value for name, value in os.environ.items()
+                if name not in GIT_LOCATION_VARIABLES
+            },
         )
     except OSError:
         return subprocess.CompletedProcess(list(args), 127, b"", b"")
@@ -206,27 +220,44 @@ def _framework_check(root: Path, validator) -> Check:
     return Check("PASS", "framework-layout", "required framework paths exist")
 
 
-def _origin_check(root: Path) -> Check:
-    result = _run(root, ("git", "remote", "get-url", "origin"))
-    if result.returncode != 0:
-        return Check(
-            "WARN",
-            "remote-privacy",
-            "repository visibility is not verifiable locally; confirm the remote is private",
-        )
+def _declared_private_remote(root: Path) -> str:
+    """Return the owner/repository that the owner declares to be private, or ""."""
     try:
-        remote = result.stdout.decode().strip()
-    except UnicodeError:
-        remote = ""
-    if normalize_github_remote(remote) == PUBLIC_FRAMEWORK:
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        value = project["tool"]["loreloom"]["handoffs"]["private_remote"]
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
+        return ""
+    return value.strip().casefold() if isinstance(value, str) else ""
+
+
+def _origin_check(root: Path, checkout: Path | None = None) -> Check:
+    """Compare every address of origin with the public framework and the private one.
+
+    PASS means that the owner declared this remote to be private. It is not a check
+    of the visibility on GitHub. A linked worktree can have its own address of origin,
+    so a push from one gives its folder as the checkout.
+    """
+    name = "remote-privacy"
+    remotes = set()
+    for direction in ((), ("--push",)):
+        result = _run(checkout or root, ("git", "remote", "get-url", *direction, "--all", "origin"))
+        for address in result.stdout.decode(errors="replace").splitlines():
+            # A token in the address does not change which repository it is.
+            remotes.add(normalize_github_remote(re.sub(r"^(https://)[^/@]*@", r"\1", address)))
+    if PUBLIC_FRAMEWORK in remotes:
         return Check(
             "FAIL",
-            "remote-privacy",
+            name,
             "origin still points to the public Loreloom framework; create a private template copy",
         )
+    declared = _declared_private_remote(root)
+    if declared and remotes == {(PUBLIC_FRAMEWORK[0], declared)}:
+        return Check("PASS", name, "origin is the remote that private_remote declares")
+    if declared and remotes:
+        return Check("WARN", name, "origin is not the GitHub repository in private_remote")
     return Check(
         "WARN",
-        "remote-privacy",
+        name,
         "repository visibility is not verifiable locally; confirm the remote is private",
     )
 

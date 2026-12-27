@@ -6,7 +6,7 @@ import os
 import shutil
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +17,8 @@ from scripts import (
     migrate_knowledge_to_wiki,
     validate_vault,
 )
+
+from tests.vault_fixtures import HANDOFF_CONFIG, handoff, vault_config
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
@@ -559,6 +561,36 @@ class LintTests(VaultTestCase):
         self.assertIn("Wiki lint: 1 page(s)", output.getvalue())
         self.assertIn("Pages missing from index.md: 1", output.getvalue())
         self.assertEqual(page.read_bytes(), before)
+
+    def lint(self) -> str:
+        output = io.StringIO()
+        now = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
+        with (
+            mock.patch.object(lint_wiki.recall, "_now", return_value=now),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(lint_wiki.main([]), 0)
+        return output.getvalue()
+
+    def test_a_bot_that_stopped_is_a_finding(self) -> None:
+        self.write("pyproject.toml", vault_config(HANDOFF_CONFIG))
+        self.assertIn("Bots that missed a run: 1\n- demo-bot | no run handoff yet", self.lint())
+        for created, count in (("2026-12-25T23:00:00Z", 1), ("2026-12-26T00:00:00Z", 0)):
+            self.write("Handoffs/bots/demo-bot/1.md", handoff(
+                "Run", kind="run", owner="demo-bot", created=created))
+            text = self.lint()
+            self.assertIn(f"Bots that missed a run: {count}\n", text + "\n")
+            self.assertIn(f"{count} finding(s)", text)
+            self.assertEqual("MISSED" in text, bool(count))
+        self.assertFalse((self.repo / ".loreloom").exists())
+
+    def test_the_report_has_no_bot_section_without_handoffs(self) -> None:
+        self.write("pyproject.toml", vault_config())
+        self.assertNotIn("Bots", self.lint())
+
+    def test_wrong_handoff_settings_do_not_stop_the_report(self) -> None:
+        self.write("pyproject.toml", vault_config("[tool.loreloom.handoffs]\nenabled = 3\n"))
+        self.assertIn("handoffs.enabled", self.lint())
 
 
 class DoctorModeTests(VaultTestCase):

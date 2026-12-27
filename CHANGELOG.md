@@ -24,10 +24,15 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - `ingest`, `query`, `file-answer`, and `lint` skills, plus the read-only helpers `scripts/ingest_gate.py` (auto-accept rule) and `scripts/lint_wiki.py` (Wiki health report).
 - `scripts/migrate_knowledge_to_wiki.py` (dry run by default, `--apply` to write) and `docs/migration-lightweight.md` for gradual migration of `Knowledge/` notes.
 - A pointer to the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md) (installed with `npx -y sdd-mcp-server@latest setup-global`) as the writing style for Wiki prose, with its `references/zh-TW.md` for Traditional Chinese. The repository keeps no copy of the skill. Also a "Scope of use" section in `README.md` and `CLAUDE.md`.
-- `scripts/check_local.sh` runs every check of the removed CI before a push: `uv sync --locked --dev`, the doctor, daily and strict validation, the Wiki lint report, and the full test suite. Strict validation is a gate. `--portability` repeats the doctor, both validation modes, and the four portable test modules on Python 3.11 and 3.13. In the framework repository the doctor runs in a temporary copy of the working tree without `origin`; the script never changes Git remotes.
+- `scripts/check_local.sh` runs every check of the removed CI before a push: `uv sync --locked --dev`, the doctor, daily and strict validation, the Wiki lint report, and the full test suite. Strict validation is a gate. `--portability` repeats the doctor, both validation modes, and the portable test modules on Python 3.11 and 3.13. In the framework repository the doctor runs in a temporary copy of the working tree without `origin`; the script never changes Git remotes.
 - Optional `scripts/install-hooks.sh` installs a pre-push hook that runs `scripts/check_local.sh`. Nothing installs it automatically; `--force` replaces a hook that it did not write.
 - `scripts/loreloom.py recall`, a local ranked keyword search over Wiki pages and agent handoffs in Chinese, Japanese, and English. `recall search` has filters and `--json` output, `recall brief` lists open handoffs and recent pages of a project or a bot in at most 1,500 estimated tokens, and `recall bench` measures how often the expected page is in the top 5. Rare words and words in the title or summary count more, and only the two best pages of a daily series keep their full score, so one series cannot fill the top of the list. It needs no new dependency and no network. Its only file is a cache under the gitignored `.loreloom/`.
 - `recall` skill, and `examples/recall-bench.yaml` with 25 mock benchmark questions.
+- Handoffs between coding sessions and between bot runs, with `scripts/loreloom.py handoff`. They live on their own `handoffs` branch, checked out at `Handoffs/`, so `master` never holds one. The framework ships them off. A writer must be on a list, the tool screens each handoff for secrets and personal data, and it pushes only when `auto_push` is on and `origin` is the declared private repository. See `docs/HANDOFFS.md`.
+- `handoff` and `pickup` skills for coding agents, and `docs/BOT_RUNS.md` for bots. A session pickup waits for the owner. A bot run continues the state of its last run and stays in its routine.
+- `recall brief --owner` lists the open sessions of every project and flags each bot that missed a run. `scripts/lint_wiki.py` reports the same bots.
+- The validator checks each handoff when the branch is checked out. Without the checkout, it accepts a Wiki link to a handoff.
+- A gate in `scripts/check_local.sh` fails when `master` tracks a handoff, or when a vault with handoffs off holds their branch.
 - `scripts/run_tests.py`, which runs the unit tests in the project environment from any Python 3.
 
 ### Changed
@@ -41,6 +46,10 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - Replaced pip requirements with a locked uv project for local validation and CI.
 - Renamed the default branch from `main` to `master`.
 - Routed bounded source extraction and classification to Luna High while retaining Terra Max for knowledge distillation.
+
+### Fixed
+
+- A page with an impossible date, such as month 13, no longer stops `recall` or the validator. Both tools name the page and continue.
 
 ### Removed
 

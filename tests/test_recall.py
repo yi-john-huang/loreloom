@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -19,10 +20,12 @@ import yaml
 from scripts import loreloom, recall
 
 from tests.vault_fixtures import (
+    HANDOFF_CONFIG,
     handoff,
     make_bench_vault,
     make_large_vault,
     make_vault,
+    vault_config,
     wiki_page,
     write,
 )
@@ -63,6 +66,14 @@ class RecallTestCase(unittest.TestCase):
     def handoff_file(self, path: str, title: str, **options) -> str:
         write(self.vault, path, handoff(title, **options))
         return path
+
+    def items(self, text: str) -> list[str]:
+        """Return the paths of the items in a brief, in order."""
+        return [
+            line.removeprefix("- ").split(" | ")[0]
+            for line in text.splitlines()
+            if line.startswith("- ")
+        ]
 
 
 def symlink(link: Path, target: Path) -> None:
@@ -805,7 +816,7 @@ class SideEffectTests(RecallTestCase):
             "except SystemExit as stop:\n"
             "    assert stop.code == 0, stop.code\n"
             "top = {name.partition('.')[0] for name in sys.modules}\n"
-            "own = {'recall', 'vaultlib', 'yaml', '_yaml', '__main__'}\n"
+            "own = {'recall', 'handoff', 'vaultlib', 'yaml', '_yaml', '__main__'}\n"
             "extra = {n for n in top - own - set(sys.stdlib_module_names)\n"
             "         if getattr(sys.modules.get(n), '__file__', None)}\n"
             "assert not extra, extra\n"
@@ -931,14 +942,6 @@ class BriefTests(RecallTestCase):
         result = self.run_cli("recall", "brief", *arguments, cwd=cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
-
-    def items(self, text: str) -> list[str]:
-        """Return the paths of the items in a brief, in order."""
-        return [
-            line.removeprefix("- ").split(" | ")[0]
-            for line in text.splitlines()
-            if line.startswith("- ")
-        ]
 
     def repository(self, name: str, origin: str | None = None) -> Path:
         path = self.vault.parent / name
@@ -1078,7 +1081,7 @@ class BriefTests(RecallTestCase):
         }
         for origin, name in names.items():
             with self.subTest(origin=origin):
-                self.assertEqual(recall._origin_name(origin), name)
+                self.assertEqual(recall.vaultlib.origin_name(origin), name)
 
     def test_no_selector_outside_a_repository_is_a_usage_error(self) -> None:
         with mock.patch.dict(
@@ -1093,6 +1096,88 @@ class BriefTests(RecallTestCase):
         result = self.run_cli("recall", "brief", "--project", "a", "--bot", "b")
         self.assertEqual(result.returncode, 2)
         self.assertIn("not allowed with", result.stderr)
+
+
+class OwnerBriefTests(RecallTestCase):
+    """The owner brief names each bot that stopped."""
+
+    NOW = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
+
+    def setUp(self) -> None:
+        super().setUp()
+        write(self.vault, "pyproject.toml", vault_config(HANDOFF_CONFIG))
+
+    def owner_brief(self) -> str:
+        output = io.StringIO()
+        with (
+            mock.patch.object(loreloom.recall, "_now", return_value=self.NOW),
+            mock.patch.dict(os.environ, {"LORELOOM_VAULT": str(self.vault)}),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(loreloom.main(["recall", "brief", "--owner"]), 0)
+        return output.getvalue()
+
+    def run_file(self, name: str, created: str, bot: str = "demo-bot") -> None:
+        self.handoff_file(
+            f"Handoffs/bots/{bot}/{name}.md", name, kind="run", owner=bot, created=created)
+
+    def test_a_bot_is_flagged_after_its_interval_plus_twelve_hours(self) -> None:
+        for hours, flagged in ((35, False), (36, False), (37, True)):
+            with self.subTest(hours=hours):
+                moment = (self.NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.run_file("newest", moment)
+                self.run_file("older", "2026-11-01T00:00:00Z")
+                (line,) = [x for x in self.owner_brief().splitlines() if "demo-bot |" in x]
+                self.assertIn(moment[:10], line)
+                self.assertEqual("MISSED" in line, flagged, line)
+                state = recall.bot_states(recall.vaultlib.handoff_settings(self.vault), self.NOW)
+                self.assertEqual([item.late for item in state], [flagged])
+
+    def test_a_bot_without_a_run_handoff_is_reported(self) -> None:
+        self.run_file("x", "2026-12-27T01:00:00Z", bot="other")
+        self.assertIn("- demo-bot | no run handoff yet", self.owner_brief())
+        self.run_file("undated", "soon")
+        self.assertIn("- demo-bot | no run handoff yet", self.owner_brief())
+
+    def test_the_newest_moment_counts_and_not_the_file_name(self) -> None:
+        self.run_file("1", "2026-12-27T01:00:00Z")
+        self.run_file("2", '"2026-12-01T01:00:00+00:00"')
+        self.run_file("3", "2026-12-02")
+        self.assertNotIn("MISSED", self.owner_brief())
+
+    def test_open_sessions_of_every_project_come_first(self) -> None:
+        old = self.handoff_file("Handoffs/projects/a/1.md", "Old", owner="a",
+                                created="2026-05-01T10:00:00Z")
+        new = self.handoff_file("Handoffs/projects/b/2.md", "New", owner="b",
+                                created="2026-06-01T10:00:00Z")
+        self.handoff_file("Handoffs/projects/b/3.md", "Done", owner="b", status="closed")
+        self.run_file("r", "2026-12-27T01:00:00Z")
+        self.page("Unrelated")
+        self.assertEqual(self.items(self.owner_brief()), [new, old, "demo-bot"])
+
+    def test_the_bot_lines_survive_a_long_list(self) -> None:
+        for number in range(80):
+            self.handoff_file(f"Handoffs/projects/a/{number}.md", "Long title " * 30, owner="a")
+        text = self.owner_brief()
+        self.assertIn("omitted", text)
+        self.assertIn("- demo-bot | no run handoff yet", text)
+        self.assertLessEqual(recall.vaultlib.estimate_tokens(text), 1500)
+
+    def test_no_bot_line_appears_when_handoffs_are_off(self) -> None:
+        self.run_file("1", "2026-01-01T01:00:00Z")
+        write(self.vault, "pyproject.toml",
+              vault_config(HANDOFF_CONFIG.replace("enabled = true", "enabled = false")))
+        self.assertNotIn("demo-bot", self.owner_brief())
+
+    def test_the_command_prints_the_bots(self) -> None:
+        result = self.run_cli("recall", "brief", "--owner")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.items(result.stdout), ["demo-bot"])
+
+    def test_owner_and_another_selector_are_a_usage_error(self) -> None:
+        result = self.run_cli("recall", "brief", "--owner", "--bot", "b")
+        self.assertEqual(result.returncode, 2)
 
 
 @unittest.skipUnless(

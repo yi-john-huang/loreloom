@@ -27,3 +27,11 @@ validation_mode = "daily"
 
 [tool.loreloom.jev]
 enabled = false
+
+# docs/HANDOFFS.md explains these settings. The public framework ships them off.
+[tool.loreloom.handoffs]
+enabled = false
+auto_push = false
+branch = "handoffs"
+private_remote = ""
+repositories = []

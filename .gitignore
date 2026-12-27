@@ -17,6 +17,9 @@
 # Local Jev advisory sidecars (regenerable, never authoritative)
 .loreloom/
 
+# Checkout of the handoffs branch (scripts/loreloom.py handoff setup)
+/Handoffs/
+
 # Local/private material
 Private/
 private/

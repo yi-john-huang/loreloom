@@ -494,27 +494,6 @@ class PushGuardTests(TransportCase):
         self.push(self.note("projects/notes/b.md", vault=other), vault=other)
         self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
 
-    def test_an_unsaved_edit_with_a_conflict_stays_in_the_stash(self) -> None:
-        self.push(self.note("projects/notes/shared.md", "first\n"))
-        self.push(self.note("projects/notes/free.md", "first\n"))
-        other = self.second_computer()
-        self.push(self.note("projects/notes/shared.md", "theirs\n", vault=other), vault=other)
-        self.note("projects/notes/shared.md", "my edit\n")
-        self.note("projects/notes/free.md", "my other edit\n")
-        errors = io.StringIO()
-        with contextlib.redirect_stderr(errors):
-            self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
-        self.assertIn("projects/notes/shared.md", errors.getvalue())
-        self.assertIn("git stash", errors.getvalue())
-        folder = self.handoffs / "projects/notes"
-        self.assertEqual((folder / "shared.md").read_text(), "theirs\n")
-        self.assertEqual((folder / "free.md").read_text(), "my other edit\n")
-        self.assertEqual(git(self.handoffs, "show", "stash@{0}:projects/notes/shared.md"),
-                         "my edit")
-        self.assertEqual(git(self.handoffs, "status", "--porcelain"),
-                         "M projects/notes/free.md")
-        self.assertIn("pushed", self.push(self.note("projects/notes/c.md")))
-
     def merge_by_hand(self, path: str, text: str) -> None:
         """Commit a merge that adds a file which no parent has."""
         git(self.handoffs, "checkout", "--quiet", "-b", "side")
@@ -575,77 +554,6 @@ class PushGuardTests(TransportCase):
                 self.handoffs, "log", "-m", "--format=", "HEAD~1..HEAD")), sorted(names))
         self.assert_push_fails(5, self.note("projects/notes/b.md"))
 
-    def test_an_unsaved_edit_of_a_deleted_handoff_stays_in_the_stash(self) -> None:
-        names = [f"projects/notes/{name}" for name in ("gone.md", "shared.md", "s*.md")]
-        free = "projects/notes/same.md"  # The pattern s*.md also finds this one.
-        for name in [*names, free]:
-            self.push(self.note(name, "first\n"))
-        other = self.second_computer()
-        git(other / "Handoffs", "rm", "--quiet", names[0])
-        for name in names[1:]:
-            self.note(name, "theirs\n", vault=other)
-        git(other / "Handoffs", "commit", "--quiet", "--all", "--message", "by hand")
-        git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
-        for name in [*names, free]:
-            self.note(name, "my edit\n")
-        errors = io.StringIO()
-        with contextlib.redirect_stderr(errors):
-            self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
-        self.assertIn("git stash", errors.getvalue())
-        self.assertFalse((self.handoffs / names[0]).exists())
-        for name in names[1:]:
-            self.assertEqual((self.handoffs / name).read_text(), "theirs\n")
-        for name in names:
-            self.assertEqual(git(self.handoffs, "show", f"stash@{{0}}:{name}"), "my edit")
-        self.assertEqual((self.handoffs / free).read_text(), "my edit\n")
-        self.assertEqual(git(self.handoffs, "status", "--porcelain"), f"M {free}")
-
-    def test_an_unsaved_edit_in_a_folder_that_became_a_file_stays_in_the_stash(self) -> None:
-        for name in ("foo/bar.md", "foo/deep/bar.md"):
-            with self.subTest(name=name):
-                name = f"projects/{len(name)}/{name}"
-                place = name[: name.index("/foo") + 4]
-                self.push(self.note(name, "first\n"))
-                other = self.root / f"computer-{len(name)}"
-                self.clone(other.name)
-                self.assert_exit(self.tool("setup", vault=other), 0)
-                git(other / "Handoffs", "rm", "--quiet", name)
-                git(other / "Handoffs", "add", self.note(place, "theirs\n", vault=other))
-                git(other / "Handoffs", "commit", "--quiet", "--message", "by hand")
-                git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
-                self.note(name, "my edit\n")
-                new = self.note(f"{place}/new.md", "my new file\n")
-                git(self.handoffs, "add", new)
-                settings = vaultlib.handoff_settings(self.vault)
-                with contextlib.redirect_stderr(io.StringIO()) as errors, \
-                        mock.patch.dict(os.environ, self.environment, clear=True):
-                    self.assertIsNone(vaultlib.fetch_handoffs(settings))
-                    self.assertIsNone(vaultlib.take_newer(settings))
-                self.assertIn("newer state", errors.getvalue())
-                self.assertEqual((self.handoffs / place).read_text(), "theirs\n")
-                self.assertEqual(git(self.handoffs, "show", f"stash@{{0}}:{name}"), "my edit")
-                self.assertEqual(
-                    git(self.handoffs, "show", f"stash@{{0}}:{new}"), "my new file")
-                self.assertEqual(git(self.handoffs, "status", "--porcelain"), "")
-
-    def test_a_failed_repair_is_not_hidden_by_a_second_rebase(self) -> None:
-        gone = "bots/demo-bot/gone.md"
-        self.push(self.note(gone, "first\n"))
-        other = self.second_computer()
-        git(other / "Handoffs", "rm", "--quiet", gone)
-        git(other / "Handoffs", "commit", "--quiet", "--message", "by hand")
-        git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
-        self.note(gone, "my edit\n")
-        git(self.handoffs, "add", self.note("bots/demo-bot/new.md"))
-        git(self.handoffs, "commit", "--quiet", "--message", "new")
-        with mock.patch.dict(os.environ, self.environment, clear=True):
-            settings = vaultlib.handoff_settings(self.vault)
-            self.assertIsNone(vaultlib.fetch_handoffs(settings))
-            error = PermissionError(13, "Permission denied")
-            with mock.patch.object(Path, "unlink", side_effect=error), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                self.assertIn(f"{gone}: Permission denied", vaultlib.take_newer(settings) or "")
-
     def test_a_name_is_never_a_pattern(self) -> None:
         secret = "gh" + "p_" + "Ab3" * 12
         self.note("projects/app1/a.md", f"{secret}\n")
@@ -672,22 +580,6 @@ class PushGuardTests(TransportCase):
         git(self.handoffs, "config", "diff.trustExitCode", "true")
         self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
         self.assertIn("projects/notes/a.md", self.remote_files())
-
-    def test_a_failed_repair_after_a_rebase_is_reported(self) -> None:
-        self.push(self.note("projects/notes/shared.md", "first\n"))
-        other = self.second_computer()
-        self.push(self.note("projects/notes/shared.md", "theirs\n", vault=other), vault=other)
-        self.note("projects/notes/shared.md", "my edit\n")
-        real = vaultlib.run_git
-
-        def broken(folder: Path, *arguments: str, **options: float):
-            if "checkout" in arguments:
-                return subprocess.CompletedProcess([], 1, "", "error: disk is full")
-            return real(folder, *arguments, **options)
-
-        with mock.patch.object(vaultlib, "run_git", broken):
-            message = self.assert_push_fails(6, self.note("projects/notes/a.md"))
-        self.assertIn("disk is full", message)
 
     def test_a_new_session_waits_for_a_rebase_of_another_command(self) -> None:
         app, draft = self.session_writer()
@@ -716,6 +608,128 @@ class PushGuardTests(TransportCase):
         with self.assertRaisesRegex(vaultlib.ToolError, "cannot lock"):
             with vaultlib.handoffs_lock(vaultlib.handoff_settings(self.vault)):
                 self.fail("there is no lock")
+
+    def edit(self, vault: Path, files: dict[str, str | None]) -> None:
+        """Write or delete handoffs and stage the change. None deletes."""
+        for name, text in files.items():
+            path = vault / "Handoffs" / name
+            if text is None:
+                path.unlink()
+                for folder in path.parents:
+                    if any(folder.iterdir()):
+                        break
+                    folder.rmdir()
+            else:
+                self.note(name, text, vault=vault)
+        git(vault / "Handoffs", "add", "--all")
+
+    def start_conflict(
+        self, base: dict[str, str], theirs: dict[str, str | None], mine: dict[str, str | None],
+        commit: str | None = None,
+    ) -> None:
+        """Leave unsaved edits here, and other changes of the same handoffs on the remote."""
+        self.edit(self.vault, base)
+        git(self.handoffs, "commit", "--quiet", "--allow-empty", "--message", "base")
+        git(self.handoffs, "push", "--quiet", str(self.remote), "handoffs")
+        other = self.second_computer()
+        self.edit(other, theirs)
+        git(other / "Handoffs", "commit", "--quiet", "--message", "theirs")
+        git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
+        if commit:
+            git(self.handoffs, "add", self.note(commit))
+            git(self.handoffs, "commit", "--quiet", "--message", "mine")
+        self.edit(self.vault, mine)
+
+    def take_newer(self) -> tuple[str | None, str]:
+        with mock.patch.dict(os.environ, self.environment, clear=True), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            settings = vaultlib.handoff_settings(self.vault)
+            self.assertIsNone(vaultlib.fetch_handoffs(settings))
+            return vaultlib.take_newer(settings), errors.getvalue()
+
+    def test_an_unsaved_edit_with_a_conflict_goes_to_the_stash(self) -> None:
+        old, new, edit = "old\n", "theirs\n", "my edit\n"
+        cases = {
+            "both edit": ({"a.md": old}, {"a.md": new}, {"a.md": edit}),
+            "both add": ({}, {"a.md": new}, {"a.md": edit}),
+            "they delete": (
+                {"a.md": old, "b.md": old}, {"a.md": None, "b.md": new},
+                {"a.md": edit, "b.md": edit}),
+            "I delete": (
+                {"a.md": old, "b.md": old}, {"a.md": new, "b.md": new},
+                {"a.md": None, "b.md": edit}),
+            "folder to file": (
+                {"foo/deep/a.md": old}, {"foo/deep/a.md": None, "foo": new},
+                {"foo/deep/a.md": edit, "foo/new.md": edit}),
+            "folder to file, only a new file": (
+                {"foo/a.md": old}, {"foo/a.md": None, "foo": new}, {"foo/new.md": edit}),
+            "new file and new folder": ({}, {"foo": new}, {"foo/new.md": edit}),
+            "file to folder": ({"foo": old}, {"foo": None, "foo/a.md": new}, {"foo": edit}),
+            "my file to folder": ({"foo": old}, {"foo": new}, {"foo": None, "foo/a.md": edit}),
+            "unusual names": (
+                {"s*.md": old, "\n.md": old}, {"s*.md": new, "\n.md": None},
+                {"s*.md": edit, "\n.md": edit}),
+        }
+        start = git(self.handoffs, "rev-parse", "HEAD")
+        for title, parts in cases.items():
+            with self.subTest(title):
+                base, theirs, mine = (
+                    {f"projects/x/{name}": text for name, text in part.items()}
+                    for part in parts)
+                mine["projects/free.md"] = edit
+                self.start_conflict({**base, "projects/free.md": old}, theirs, mine)
+                problem, note = self.take_newer()
+                self.assertIsNone(problem)
+                self.assertIn("stash pop", note)
+                for name in mine:
+                    self.assertIn(vaultlib.one_line(name), note)
+                self.assertEqual(git(self.handoffs, "status", "--porcelain"), "")
+                self.assertEqual(
+                    git(self.handoffs, "rev-parse", "HEAD"),
+                    git(self.remote, "rev-parse", "handoffs"))
+                for name, text in mine.items():
+                    if text:
+                        self.assertEqual(
+                            git(self.handoffs, "show", f"stash@{{0}}:{name}"), text.strip())
+                self.assertIn("pushed", self.push(self.note("projects/next.md")))
+                subprocess.run(["git", "-C", str(self.handoffs), "stash", "pop"],
+                               capture_output=True, env=self.environment)
+                self.assertEqual((self.handoffs / "projects/free.md").read_text(), edit)
+            shutil.rmtree(self.root / "second")
+            git(self.handoffs, "reset", "--quiet", "--hard", start)
+            git(self.remote, "update-ref", "refs/heads/handoffs", start)
+            git(self.handoffs, "update-ref", "refs/remotes/origin/handoffs", start)
+
+    def test_unsaved_edits_that_git_did_not_keep_are_not_touched(self) -> None:
+        name = "projects/a.md"
+        self.start_conflict({name: "old\n"}, {name: "theirs\n"}, {name: "my edit\n"})
+        real = vaultlib.run_git
+
+        def no_stash(folder: Path, *arguments: str, **options: float):
+            if "refs/stash" in arguments:
+                return subprocess.CompletedProcess([], 1, "", "")
+            return real(folder, *arguments, **options)
+
+        with mock.patch.object(vaultlib, "run_git", no_stash):
+            problem, _note = self.take_newer()
+        self.assertIn("did not keep", problem or "")
+        self.assertIn("my edit", (self.handoffs / name).read_text())
+
+    def test_a_failed_repair_is_reported(self) -> None:
+        # The handoff of a bot also gets a second rebase, which must not hide the problem.
+        name = "bots/demo-bot/a.md"
+        self.start_conflict(
+            {name: "old\n"}, {name: "theirs\n"}, {name: "my edit\n"},
+            commit="bots/demo-bot/new.md")
+        real = vaultlib.run_git
+
+        def broken(folder: Path, *arguments: str, **options: float):
+            if "reset" in arguments:
+                return subprocess.CompletedProcess([], 1, "", "error: disk is full")
+            return real(folder, *arguments, **options)
+
+        with mock.patch.object(vaultlib, "run_git", broken):
+            self.assertIn("disk is full", self.take_newer()[0] or "")
 
     def test_the_owner_can_pull_in_the_checkout(self) -> None:
         self.assertEqual(

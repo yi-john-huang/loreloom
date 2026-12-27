@@ -19,7 +19,7 @@ import time
 import tomllib
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path, PurePath, PurePosixPath
+from pathlib import Path, PurePath
 from typing import IO, Any, Iterable, Iterator, Mapping, NamedTuple
 from urllib.parse import unquote, urlsplit
 
@@ -792,55 +792,32 @@ def _rebase(folder: Path, *arguments: str) -> str | None:
     return None
 
 
-def _keep_edits(folder: Path) -> str | None:
-    """Repair the folder when an unsaved edit has a conflict with a newer handoff.
+def _stash(folder: Path) -> str:
+    return run_git(folder, "rev-parse", "--verify", "--quiet", "refs/stash").stdout.strip()
 
-    Git reports a rebase with such a conflict as a success, and it keeps the edit in the
-    stash. Without a repair, no later command could commit.
+
+def _keep_edits(folder: Path, old_stash: str) -> str | None:
+    """Move the unsaved edits to the stash when one has a conflict with a newer handoff.
+
+    Git reports a rebase with such a conflict as a success, and it keeps every unsaved
+    edit in the stash. But it leaves a half-merged folder, in which no later command
+    could commit. Return the reason when the folder cannot get the newer state.
     """
-    unmerged = sorted(set(_names(run_git(
-        folder, "diff", "--name-only", "--diff-filter=U", "-z"))))
-    if not unmerged:
+    if not run_git(folder, "ls-files", "--unmerged").stdout:
         return None
-    problem = _restore(folder, unmerged)
-    print(
-        f"note: an unsaved edit of {one_line(', '.join(unmerged))} has a conflict with a "
-        "newer change on the remote. The edit is in `git stash`"
-        + ("." if problem else ", and the folder has the newer state."),
-        file=sys.stderr,
-    )
-    return problem
-
-
-def _restore(folder: Path, names: list[str]) -> str | None:
-    """Give files the state of the last commit. Return the reason when it fails."""
-    # The remote can have a file where the edit needs a folder.
-    folders = {
-        parent.as_posix() for name in names for parent in PurePosixPath(name).parents
-    } - {"."}
-    listed = run_git(
-        folder, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--",
-        *names, *sorted(folders))
-    if listed.returncode:
-        return git_message(listed)
-    kept = [name for name in _names(listed) if name in folders or name in names]
-    result = run_git(folder, "reset", "--quiet")
+    if _stash(folder) in ("", old_stash):
+        return "git did not keep the unsaved edits in its stash; repair the folder by hand"
+    result = run_git(folder, *NO_HOOKS, "reset", "--quiet", "--hard", "HEAD")
     if result.returncode:
         return git_message(result)
-    try:
-        for name in set(names) - set(kept):
-            path = folder / name
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-    except OSError as error:
-        return f"cannot delete {one_line(name)}: {error.strerror}"
-    if kept:
-        # One name that the commit does not have would stop the whole checkout. A folder
-        # in the place of a file goes away. All that it holds came from the stash.
-        result = run_git(
-            folder, *NO_HOOKS, "--literal-pathspecs", "checkout", "--quiet", "HEAD", "--", *kept)
-        if result.returncode:
-            return git_message(result)
+    edits = _names(run_git(
+        folder, "diff", "--name-only", "--no-renames", "-z", "refs/stash^1", "refs/stash"))
+    print(
+        "note: an unsaved edit has a conflict with a newer change on the remote. The folder "
+        f"has the newer state. Each unsaved edit is in the stash: {one_line(', '.join(edits))}. "
+        f"To get them back, run `git -C {HANDOFFS_FOLDER} stash pop`.",
+        file=sys.stderr,
+    )
     return None
 
 
@@ -857,6 +834,7 @@ def take_newer(settings: HandoffSettings) -> str | None:
     if run_git(folder, "rev-parse", "--verify", "--quiet", "HEAD").returncode:
         result = run_git(folder, *NO_HOOKS, "merge", "--quiet", "--ff-only", remote)
         return git_message(result) if result.returncode else None
+    old_stash = _stash(folder)
     problem = _rebase(folder, remote)
     if problem:
         # Two computers can pick up the same run handoff. The status on the remote
@@ -865,7 +843,7 @@ def take_newer(settings: HandoffSettings) -> str | None:
         changed = _changes(folder, "log", "-m", "--format=", f"{remote}..HEAD")
         if changed and all(change.name.startswith("bots/") for change in changed):
             problem = _rebase(folder, "--strategy-option=ours", remote)
-    return problem or _keep_edits(folder)
+    return problem or _keep_edits(folder, old_stash)
 
 
 def _push(settings: HandoffSettings, folder: Path) -> str:

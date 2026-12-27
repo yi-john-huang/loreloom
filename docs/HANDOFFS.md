@@ -90,6 +90,8 @@ One command at a time changes the handoffs on a computer. A second one waits for
 
 When two computers pick up the same run handoff, the status on the remote wins.
 
+A command can take newer handoffs while you have an edit that is not committed. The edit stays in the file when it has no conflict. When one edit has a conflict, the folder gets the newer state, and Git keeps all your edits in its stash. The command prints a note. To get the edits back, run `git -C Handoffs stash pop`.
+
 ## Secrets and personal data
 
 The tool screens the whole handoff before it writes the file, and again before it pushes. It refuses the handoff with exit status 4. The message names the category and the line, and it shows `[已遮罩]` in place of the value.

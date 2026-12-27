@@ -50,8 +50,10 @@ Source (file in Sources/ or Assets/, URL, pasted text, Inbox capture)
 | Query | "what do I know about …?" | The agent searches with `recall` first, reads only the matching pages, answers with wikilink citations, and offers to file the answer. |
 | File answer | "file it" | The agent saves the answer as one page in `Wiki/synthesis/` and links it from related pages. |
 | Lint | "lint the wiki" | The agent reports orphan pages, broken links, stale pages, contradictions, low-confidence pages, and the review backlog. It changes nothing without approval. |
+| Handoff | "write a handoff" | The agent records the goal, the verified facts with their checks, and the next step. The file goes to a separate `handoffs` branch. |
+| Pickup | "continue where we stopped" | The agent compares the open handoff with the repository, proposes the next step, and waits for your approval. |
 
-The full rules are in [CLAUDE.md](CLAUDE.md). The five skills are in `.agents/skills/recall`, `ingest`, `query`, `file-answer`, and `lint`. Agents write Wiki prose in the plain style of the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). Install it with `npx -y sdd-mcp-server@latest setup-global`.
+The full rules are in [CLAUDE.md](CLAUDE.md). The skills are in `.agents/skills/recall`, `ingest`, `query`, `file-answer`, and `lint`. Two more, `.agents/skills/handoff` and `.agents/skills/pickup`, carry work between agents. Handoffs ship turned off; [docs/HANDOFFS.md](docs/HANDOFFS.md) shows how to turn them on. A bot that runs every night follows [docs/BOT_RUNS.md](docs/BOT_RUNS.md), and `recall brief --owner` names each bot that missed a run. Agents write Wiki prose in the plain style of the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). Install it with `npx -y sdd-mcp-server@latest setup-global`.
 
 ### Lightweight flow or strict mode?
 

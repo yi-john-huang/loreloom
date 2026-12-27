@@ -206,27 +206,43 @@ def _framework_check(root: Path, validator) -> Check:
     return Check("PASS", "framework-layout", "required framework paths exist")
 
 
-def _origin_check(root: Path) -> Check:
-    result = _run(root, ("git", "remote", "get-url", "origin"))
-    if result.returncode != 0:
-        return Check(
-            "WARN",
-            "remote-privacy",
-            "repository visibility is not verifiable locally; confirm the remote is private",
-        )
+def _declared_private_remote(root: Path) -> str:
+    """Return the owner/repository that the owner declares to be private, or ""."""
     try:
-        remote = result.stdout.decode().strip()
-    except UnicodeError:
-        remote = ""
-    if normalize_github_remote(remote) == PUBLIC_FRAMEWORK:
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        value = project["tool"]["loreloom"]["handoffs"]["private_remote"]
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
+        return ""
+    return value.strip().casefold() if isinstance(value, str) else ""
+
+
+def _origin_check(root: Path) -> Check:
+    """Compare every address of origin with the public framework and the private one.
+
+    PASS means that the owner declared this remote to be private. It is not a check
+    of the visibility on GitHub.
+    """
+    name = "remote-privacy"
+    remotes = set()
+    for direction in ((), ("--push",)):
+        result = _run(root, ("git", "remote", "get-url", *direction, "--all", "origin"))
+        for address in result.stdout.decode(errors="replace").splitlines():
+            # A token in the address does not change which repository it is.
+            remotes.add(normalize_github_remote(re.sub(r"^(https://)[^/@]*@", r"\1", address)))
+    if PUBLIC_FRAMEWORK in remotes:
         return Check(
             "FAIL",
-            "remote-privacy",
+            name,
             "origin still points to the public Loreloom framework; create a private template copy",
         )
+    declared = _declared_private_remote(root)
+    if declared and remotes == {(PUBLIC_FRAMEWORK[0], declared)}:
+        return Check("PASS", name, "origin is the remote that private_remote declares")
+    if declared and remotes:
+        return Check("WARN", name, "origin is not the GitHub repository in private_remote")
     return Check(
         "WARN",
-        "remote-privacy",
+        name,
         "repository visibility is not verifiable locally; confirm the remote is private",
     )
 

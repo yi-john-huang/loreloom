@@ -17,6 +17,8 @@ def _load(name: str):
 
 validate_vault = _load("validate_vault")
 ingest_gate = _load("ingest_gate")
+recall = _load("recall")
+vaultlib = recall.vaultlib
 
 DEFAULT_STALE_DAYS = 180
 SECTIONS = (
@@ -80,6 +82,17 @@ def lint_findings(today: date, stale_days: int) -> dict[str, list[str]]:
     return findings
 
 
+def bot_findings() -> list[str] | None:
+    """Return each bot that missed a run, or None when handoffs are off."""
+    try:
+        settings = vaultlib.handoff_settings(validate_vault.ROOT)
+    except vaultlib.ToolError as error:
+        return [str(error)]
+    if not settings.enabled:
+        return None
+    return [str(state) for state in recall.bot_states(settings, recall._now()) if state.late]
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Print a read-only health report for the lightweight Wiki."
@@ -96,7 +109,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     findings = lint_findings(date.today(), args.stale_days)
-    total = sum(len(items) for items in findings.values())
+    bots = bot_findings()
+    total = sum(len(items) for items in findings.values()) + len(bots or [])
     print(
         f"Wiki lint: {len(validate_vault.wiki_pages())} page(s), {total} finding(s)."
     )
@@ -105,6 +119,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             heading = f"{heading} (not updated for more than {args.stale_days} days)"
         print(f"\n{heading}: {len(findings[key])}")
         for item in sorted(findings[key]):
+            print(f"- {item}")
+    if bots is not None:
+        print(f"\nBots that missed a run: {len(bots)}")
+        for item in bots:
             print(f"- {item}")
     return 0
 

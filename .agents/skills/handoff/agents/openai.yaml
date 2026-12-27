@@ -1,0 +1,4 @@
+interface:
+  display_name: "Handoff"
+  short_description: "Write where the work stands"
+  default_prompt: "Use $handoff to write a handoff of this session, and name the check that verified each fact."

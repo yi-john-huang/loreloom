@@ -12,6 +12,7 @@ from __future__ import annotations
 from html import unescape
 import argparse
 import hashlib
+import importlib
 import os
 import re
 import subprocess
@@ -34,6 +35,7 @@ except ImportError as exc:
     )
     raise SystemExit(2) from exc
 
+vaultlib = importlib.import_module(f"{__package__}.vaultlib" if __package__ else "vaultlib")
 
 ROOT = Path(__file__).resolve().parent.parent
 MANAGED_ROOTS = (
@@ -61,6 +63,9 @@ WIKI_REVIEW_SECTION = "_review"
 WIKI_PAGE_SCHEMA_PATH = "schemas/wiki-page.schema.json"
 WIKI_INDEX_NAME = "index.md"
 WIKI_LOG_NAME = "log.md"
+HANDOFF_SCHEMA_PATH = "schemas/handoff.schema.json"
+# Root folder: the kind of its handoffs and the field that repeats the folder name.
+HANDOFF_FOLDERS = {"projects": ("session", "project"), "bots": ("run", "bot")}
 DIRECTORY_TYPES = {
     "Inbox": "inbox",
     "Sources": "source",
@@ -75,7 +80,7 @@ BASIC_REQUIRED_FIELDS = ("type", "title", "status")
 JEV_SIDECAR_DIRECTORY = (".loreloom", "jev")
 JEV_SCHEMA_PATH = "schemas/jev-advisory.schema.json"
 MAX_JEV_SIDECAR_BYTES = 1024 * 1024
-MAX_JEV_MESSAGE_CHARS = 300
+MAX_MESSAGE_CHARS = 300
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
 WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\[\]]+?)\]\]")
 ASSET_EMBED_RE = re.compile(r"!\[\[([^\[\]]+?)\]\]")
@@ -223,7 +228,7 @@ def load_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str | None]:
         return None, "missing YAML frontmatter"
     try:
         value = normalize_yaml_scalars(yaml.safe_load(match.group(1)))
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
         return None, f"invalid YAML: {exc}"
     if not isinstance(value, dict):
         return None, "frontmatter must be a mapping"
@@ -770,16 +775,81 @@ def wiki_pages() -> list[Path]:
 
 
 def all_note_paths() -> list[Path]:
+    """Return the notes of this branch. handoff_paths() lists the handoffs."""
     excluded_parts = {".git", ".github", ".agents", ".spec", "Templates", "docs"}
     return sorted(
         path
         for path in ROOT.rglob("*.md")
         if not excluded_parts.intersection(path.relative_to(ROOT).parts)
+        and path.relative_to(ROOT).parts[0] != vaultlib.HANDOFFS_FOLDER
         and (
             path.relative_to(ROOT).parts[0] != "Assets"
             or path.relative_to(ROOT).as_posix() == "Assets/README.md"
         )
     )
+
+
+def handoff_paths() -> list[Path] | None:
+    """Return the handoffs, or None when their branch is not checked out here."""
+    folder = ROOT / vaultlib.HANDOFFS_FOLDER
+    if not folder.is_dir():
+        return None
+    return sorted(path for name in HANDOFF_FOLDERS for path in (folder / name).rglob("*.md"))
+
+
+def handoff_errors() -> list[str]:
+    """Check each handoff against its schema and its folder."""
+    import json
+
+    from jsonschema import SchemaError
+
+    paths = handoff_paths()
+    if not paths:
+        return []
+    try:
+        schema = json.loads((ROOT / HANDOFF_SCHEMA_PATH).read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        # One schema for each kind names the wrong field. The oneOf of both does not.
+        validators = {
+            kind: Draft202012Validator({"$defs": schema["$defs"], "$ref": f"#/$defs/{kind}"})
+            for kind, _field in HANDOFF_FOLDERS.values()
+        }
+    except (OSError, ValueError, KeyError, SchemaError):
+        return [f"{HANDOFF_SCHEMA_PATH}: missing or invalid handoff schema"]
+
+    errors: list[str] = []
+    for path in paths:
+        name = relative(path)
+        parts = path.relative_to(ROOT).parts
+        kind, field = HANDOFF_FOLDERS[parts[1]]
+        if len(parts) != 4:
+            errors.append(f"{name}: a handoff must be directly in {parts[1]}/<{field}>/")
+            continue
+        try:
+            metadata, _body, problem = vaultlib.load_frontmatter(path)
+        except ValueError as error:  # A time such as month 13.
+            metadata, problem = None, f"invalid YAML: {error}"
+        if metadata is None:
+            errors.append(f"{name}: {problem}")
+            continue
+        metadata = normalize_yaml_scalars(metadata)
+        if metadata.get("kind") != kind:
+            errors.append(f"{name}: kind: a handoff in {parts[1]}/ must have kind '{kind}'")
+            continue
+        for other, rule in schema["$defs"][kind]["properties"].items():
+            if rule is False and other in metadata:
+                errors.append(f"{name}: {other}: a {kind} handoff does not have this field")
+        for violation in validators[kind].iter_errors(metadata):
+            if violation.validator is None:
+                continue  # A field of the other kind. Its violation has no field name.
+            place = ".".join(str(part) for part in violation.absolute_path)
+            errors.append(
+                f"{name}: {place or 'frontmatter'}: {violation.message[:MAX_MESSAGE_CHARS]}"
+            )
+        owner = metadata.get(field)
+        if isinstance(owner, str) and owner != parts[2]:
+            errors.append(f"{name}: {field}: must match the folder '{parts[2]}' (found '{owner}')")
+    return errors
 
 
 def safe_asset_path(raw: str) -> Path | None:
@@ -1392,6 +1462,8 @@ def strict_wiki_source_errors(
     metadata: dict[str, Any], source: str, target: str
 ) -> list[str]:
     """Strict-mode citation rules for one wikilink source of a Wiki page."""
+    if target.casefold().startswith(f"{vaultlib.HANDOFFS_FOLDER}/".casefold()):
+        return []  # wikilink_errors() checks it when the handoffs are here.
     allowed = ["Sources/", "Daily/", "Assets/"]
     if metadata.get("type") == "synthesis":
         allowed.append(f"{WIKI_ROOT}/")
@@ -1637,6 +1709,11 @@ def wikilink_errors(paths: list[Path]) -> list[str]:
         without_suffix = relative(path)[:-3]
         by_vault_path[without_suffix.casefold()] = path
         by_stem[path.stem.casefold()].append(path)
+    # Another clone may not have the handoffs, so a link to one needs its full path.
+    handoffs = handoff_paths()
+    for path in handoffs or []:
+        by_vault_path[relative(path)[:-3].casefold()] = path
+    handoff_prefix = f"{vaultlib.HANDOFFS_FOLDER}/".casefold()
 
     errors: list[str] = []
     for source_path in paths:
@@ -1657,6 +1734,8 @@ def wikilink_errors(paths: list[Path]) -> list[str]:
             if "://" in target:
                 continue
             if "/" in target:
+                if handoffs is None and target.casefold().startswith(handoff_prefix):
+                    continue
                 if target.casefold() not in by_vault_path:
                     errors.append(
                         f"{relative(source_path)}: unresolved wikilink [[{raw_target}]]"
@@ -1871,7 +1950,7 @@ def jev_sidecar_findings() -> tuple[list[str], list[str]]:
         if violations:
             for violation in violations:
                 field = ".".join(str(part) for part in violation.absolute_path)
-                message = violation.message[:MAX_JEV_MESSAGE_CHARS]
+                message = violation.message[:MAX_MESSAGE_CHARS]
                 errors.append(f"{name}: {field or 'sidecar'}: {message}")
             continue
 
@@ -1975,6 +2054,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     warnings.extend(wiki_warnings)
     jev_errors, jev_warnings = jev_sidecar_findings()
     errors.extend(jev_errors)
+    errors.extend(handoff_errors())
     warnings.extend(jev_warnings)
 
     if errors:
@@ -1993,7 +2073,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = (
         f"Vault validation passed: {mode} mode, "
         f"{len(managed_notes())} managed notes, {len(wiki_pages())} Wiki pages, "
-        f"{len(all_note_paths())} Markdown files checked for wikilinks"
+        f"{len(all_note_paths())} Markdown files checked for wikilinks, "
+    )
+    handoffs = handoff_paths()
+    summary += (
+        "handoffs skipped: no checkout" if handoffs is None else f"{len(handoffs)} handoffs"
     )
     if mode == "strict":
         summary += (

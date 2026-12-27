@@ -7,14 +7,19 @@ tokens, and rendering paths. It uses only the standard library and PyYAML.
 
 from __future__ import annotations
 
+import importlib
 import math
 import os
 import re
+import subprocess
 import sys
+import time
 import tomllib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping, NamedTuple
+from urllib.parse import unquote, urlsplit
 
 try:
     import yaml
@@ -72,8 +77,102 @@ def to_posix(value: str | PurePath) -> str:
     return str(value).replace("\\", "/")
 
 
+def one_line(value: str | None) -> str:
+    """Render a value for text output: one line, no control characters."""
+    text = "".join(char if char.isprintable() else " " for char in value or "")
+    return " ".join(text.split()) or "-"
+
+
 def first_line(error: Exception) -> str:
     return (str(error).splitlines() or ["unknown error"])[0]
+
+SECRET_CATEGORIES = ("api-key", "private-key", "jwt", "national-id", "card-number")
+PERSONAL_CATEGORIES = ("email", "phone")
+MASK = "[已遮罩]"
+
+_SCREEN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("api-key", re.compile(
+        r"(?<![A-Za-z0-9])(?:sk-[\w-]{16}|gh[pousr]_[A-Za-z0-9]{16}|github_pat_\w{16}"
+        r"|AKIA[A-Z0-9]{12}|xox[abprs]-[\w-]{10})", re.ASCII)),
+    # An assignment such as `API_KEY=...`, `"token": "..."`, or `**Password:** ...`.
+    # A variable, a function call, a placeholder, and a vault path are not a value.
+    ("api-key", re.compile(
+        r"(?:(?<![a-z])key|(?-i:[a-z]Key)|(?:api|access|secret)key|token|secret|password|密碼|金鑰)[\"'`*]*[ \t]*[:=]>?"
+        r"[ \t\"'`*]*(?![$<{\[]|(?:Wiki|Sources|Handoffs|Assets|Inbox)/|[A-Za-z_][\w.]*\()"
+        r"[^\s\"'`]{16}", re.IGNORECASE)),
+    ("api-key", re.compile(r"\bbearer[ \t]+[\w.~+/-]{16}", re.IGNORECASE | re.ASCII)),
+    ("api-key", re.compile(r"://[^\s/:@]{0,200}:[^\s/@]{1,200}@")),
+    ("private-key", re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY")),
+    ("jwt", re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8}", re.ASCII)),
+    ("national-id", re.compile(r"(?<![A-Za-z0-9])[A-Z][1289]\d{8}(?![A-Za-z0-9])", re.ASCII)),
+    # A password in front of a host is not an e-mail address, and neither is the
+    # user name of a Git remote.
+    ("email", re.compile(
+        r"(?<![\w.%+-])(?!git@[\w.-]+[:/])[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2}", re.ASCII)),
+    ("phone", re.compile(
+        r"(?<![A-Za-z0-9])09\d{2}[ -]?\d{3}[ -]?\d{3}(?![A-Za-z0-9])", re.ASCII)),
+    ("phone", re.compile(
+        r"(?<![A-Za-z0-9])\+[1-9](?:[ ().-]{0,2}\d){7,14}(?![A-Za-z0-9])", re.ASCII)),
+)
+# The groups that cards use, or one run of digits. A run that starts with a year,
+# such as a time stamp, is not a card. Neither is the number of a post in a link.
+_CARD_RE = re.compile(
+    r"(?<![A-Za-z0-9/])(?!20\d\d)"
+    r"([2-68]\d{12,18}|[2-68]\d{3}([ -])(?:\d{4}\2\d{4}\2\d{4}(?:\2\d{3})?|\d{6}\2\d{4,5}))"
+    r"(?![A-Za-z0-9])", re.ASCII)
+
+
+class Finding(NamedTuple):
+    """Where the screen found something. It never holds the value."""
+
+    category: str
+    line: int
+
+
+def _passes_luhn(digits: str) -> bool:
+    total = 0
+    for position, digit in enumerate(reversed(digits)):
+        number = int(digit) * (1 + position % 2)
+        total += number - 9 if number > 9 else number
+    return total % 10 == 0
+
+
+def screen(text: str) -> list[Finding]:
+    """Find secrets and direct personal data. It cannot find every one."""
+    findings: dict[Finding, None] = {}
+    for number, line in enumerate(text.split("\n"), start=1):
+        # Full-width digits and letters look the same to a reader.
+        line = unicodedata.normalize("NFKC", line)
+        for category, rule in _SCREEN_RULES:
+            if rule.search(line):
+                findings[Finding(category, number)] = None
+        if any(
+            _passes_luhn(re.sub(r"\D", "", card.group(1)))
+            for card in _CARD_RE.finditer(line)
+        ):
+            findings[Finding("card-number", number)] = None
+    return sorted(findings, key=lambda finding: finding.line)
+
+
+def require_clean(text: str, name: str, allowed: Iterable[str] = ()) -> None:
+    """Refuse text with a finding. Only a personal-data category can be allowed."""
+    allowed = set(allowed)
+    wrong = sorted(allowed - set(PERSONAL_CATEGORIES))
+    if wrong:
+        raise ToolError(
+            f"--allow-pattern accepts only {' and '.join(PERSONAL_CATEGORIES)}, "
+            f"not {', '.join(map(repr, wrong))}"
+        )
+    findings = [item for item in screen(text) if item.category not in allowed]
+    if findings:
+        places = "".join(
+            f"\n  {category} in line {line}: {MASK}" for category, line in findings
+        )
+        raise ToolError(
+            f"refused: {name} holds a secret or personal data.{places}\n"
+            "Remove each value and try again.",
+            EXIT_SCREEN,
+        )
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, str | None]:
@@ -84,7 +183,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, str | None
     body = text[match.end() :]
     try:
         metadata = yaml.load(match.group(1), Loader=_YAML_LOADER)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: a time such as month 13.
         return None, body, f"invalid frontmatter YAML: {first_line(exc)}"
     if not isinstance(metadata, dict):
         return None, body, "frontmatter is not a mapping"
@@ -185,3 +284,413 @@ def resolve_vault(
         f"  2. run the installer, which records the vault in {to_posix(directory / CONFIG_FILE)};\n"
         "  3. run the command inside the vault repository."
     )
+
+
+HANDOFF_TABLE = "[tool.loreloom.handoffs]"
+# A project, a bot, and a run are also a folder or a part of a file name.
+_NAME_RE = re.compile(r'(?!\.{1,2}\Z)[^/\\:*?"<>|\x00-\x1f]+')
+_BRANCH_RE = re.compile(r"(?!-)[\w./-]+", re.ASCII)
+# A hook or another worktree can leave these set. Git would then use the wrong
+# repository.
+_GIT_LOCATION_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_NAMESPACE",
+)
+
+
+@dataclass(frozen=True)
+class BotSettings:
+    name: str
+    routine: str
+    interval_hours: float
+
+
+@dataclass(frozen=True)
+class HandoffSettings:
+    vault: Path
+    enabled: bool = False
+    auto_push: bool = False
+    branch: str = "handoffs"
+    private_remote: str = ""
+    repositories: tuple[str, ...] = ()
+    bots: tuple[BotSettings, ...] = ()
+
+    @property
+    def place(self) -> str:
+        return f"{HANDOFF_TABLE} in {to_posix(self.vault / 'pyproject.toml')}"
+
+
+def is_name(value: Any) -> bool:
+    return isinstance(value, str) and _NAME_RE.fullmatch(value) is not None
+
+
+def handoff_settings(vault: Path) -> HandoffSettings:
+    """Read the handoff settings. A wrong value is an error, never a default."""
+    table = load_config(vault).get("handoffs", {})
+
+    def wrong(key: str, need: str) -> ToolError:
+        place = to_posix(vault / "pyproject.toml")
+        return ToolError(f"tool.loreloom.handoffs.{key} in {place} must be {need}")
+
+    if not isinstance(table, dict):
+        raise ToolError(f"{HANDOFF_TABLE} must be a table")
+    defaults = HandoffSettings(vault)
+    values: dict[str, Any] = {}
+    for key in ("enabled", "auto_push"):
+        values[key] = table.get(key, getattr(defaults, key))
+        if not isinstance(values[key], bool):
+            raise wrong(key, "true or false")
+    branch = values["branch"] = table.get("branch", defaults.branch)
+    if (
+        not isinstance(branch, str)
+        or not _BRANCH_RE.fullmatch(branch)
+        or branch.casefold() in ("master", "main", "head")
+    ):
+        raise wrong("branch", "the name of a branch that holds only handoffs")
+    values["private_remote"] = table.get("private_remote", defaults.private_remote)
+    if not isinstance(values["private_remote"], str):
+        raise wrong("private_remote", 'text such as "owner/repository"')
+    repositories = table.get("repositories", [])
+    if not isinstance(repositories, list) or not all(map(is_name, repositories)):
+        raise wrong("repositories", "a list of repository names without an owner")
+    values["repositories"] = tuple(repositories)
+
+    bots = table.get("bots", {})
+    if not isinstance(bots, dict) or not all(map(is_name, bots)):
+        raise wrong("bots", "tables with a plain name, such as [...handoffs.bots.my-bot]")
+    entries = []
+    for name, bot in bots.items():
+        routine = bot.get("routine") if isinstance(bot, dict) else None
+        interval = bot.get("interval_hours") if isinstance(bot, dict) else None
+        if not isinstance(routine, str) or not routine.strip():
+            raise wrong(f"bots.{name}.routine", "the name of the routine")
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval <= 0:
+            raise wrong(f"bots.{name}.interval_hours", "a number of hours above 0")
+        entries.append(BotSettings(name, routine, interval))
+    return HandoffSettings(vault, bots=tuple(entries), **values)
+
+
+def run_git(folder: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run git in a folder. It never asks a question, and it never raises."""
+    environment = {
+        name: value for name, value in os.environ.items()
+        if name not in _GIT_LOCATION_VARIABLES
+    } | {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+    command = ["git", "-C", str(folder), *arguments]
+    try:
+        return subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True,
+            encoding="utf-8", errors="replace", env=environment,
+        )
+    except OSError as error:
+        return subprocess.CompletedProcess(command, 127, "", error.__class__.__name__)
+
+
+def origin_name(origin: str) -> str:
+    """Return the last part of the path in a Git remote, or "" without a path.
+
+    The host, the user, the query, and the fragment are never returned, because
+    each of them can hold a credential.
+    """
+    if "://" in origin:
+        try:
+            path = urlsplit(origin).path
+        except ValueError:
+            return ""
+    else:
+        path = re.split(r"[?#]", origin)[0]
+    path = to_posix(path).rstrip("/")
+    path = path.removesuffix("/.git").removesuffix(".git")
+    name = re.split(r"[/:@]", path)[-1]
+    return unquote(name) if "://" in origin else name
+
+
+def repository_name(folder: Path) -> str | None:
+    """Name the Git repository of a folder: from origin, else the top folder.
+
+    Return None outside a repository. A credential in the address is never returned.
+    """
+    top = run_git(folder, "rev-parse", "--show-toplevel").stdout.strip()
+    if not top:
+        return None
+    origin = run_git(folder, "remote", "get-url", "origin").stdout.strip()
+    return origin_name(origin) or Path(top).name
+
+
+def _refuse_writer(settings: HandoffSettings, reason: str) -> ToolError:
+    return ToolError(f"refused: {reason}. See {settings.place}.", EXIT_REFUSED)
+
+
+def require_enabled(settings: HandoffSettings) -> None:
+    if not settings.enabled:
+        raise _refuse_writer(settings, "handoffs are disabled")
+
+
+def require_repository(settings: HandoffSettings, folder: Path) -> str:
+    """Return the listed name of the calling repository, or refuse the writer."""
+    require_enabled(settings)
+    name = repository_name(folder)
+    if name is None:
+        raise _refuse_writer(
+            settings, f"{to_posix(folder)} is not inside a Git repository"
+        )
+    for listed in settings.repositories:
+        if listed.casefold() == name.casefold():
+            return listed
+    raise _refuse_writer(settings, f'repository "{name}" is not in the repositories list')
+
+
+def require_bot(settings: HandoffSettings, name: str) -> BotSettings:
+    """Return the settings of a listed bot, or refuse the writer.
+
+    The name is a label. It does not prove who calls.
+    """
+    require_enabled(settings)
+    for bot in settings.bots:
+        if bot.name.casefold() == name.casefold():
+            return bot
+    raise _refuse_writer(settings, f'bot "{name}" has no table under bots')
+
+
+HANDOFFS_FOLDER = "Handoffs"
+HANDOFF_ROOTS = ("projects", "bots")
+
+
+def git_message(result: subprocess.CompletedProcess[str]) -> str:
+    """Return the main line of a git error without a credential in an address."""
+    lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+    # Advice for the reader often follows the error.
+    errors = [line for line in lines if line.startswith(("fatal:", "error:"))]
+    text = (errors or lines or [f"git exit status {result.returncode}"])[-1].rstrip(".")
+    return re.sub(r"://[^\s/@]*@", "://", text)
+
+
+def _common_git_folder(folder: Path) -> Path | None:
+    shown = run_git(folder, "rev-parse", "--git-common-dir").stdout.strip()
+    return (folder / shown).resolve() if shown else None
+
+
+def checkout_problem(settings: HandoffSettings) -> str | None:
+    """Say why Handoffs/ is not the checkout of the handoffs branch, or return None."""
+    folder = settings.vault / HANDOFFS_FOLDER
+    if not os.path.lexists(folder):
+        return "it does not exist; run `loreloom handoff setup`"
+    top = run_git(folder, "rev-parse", "--show-toplevel").stdout.strip()
+    if folder.is_symlink() or not top or Path(top).resolve() != folder.resolve():
+        return "it is not a Git worktree"
+    if _common_git_folder(folder) != _common_git_folder(settings.vault):
+        return "it belongs to another repository"
+    branch = run_git(folder, "symbolic-ref", "--short", "HEAD").stdout.strip()
+    if branch != settings.branch:
+        return f'it is on {branch or "no branch"}, not on "{settings.branch}"'
+    return None
+
+
+def require_checkout(settings: HandoffSettings) -> Path:
+    folder = settings.vault / HANDOFFS_FOLDER
+    problem = checkout_problem(settings)
+    if problem:
+        raise ToolError(f"cannot use {to_posix(folder)}: {problem}")
+    return folder
+
+
+def has_origin(folder: Path) -> bool:
+    return run_git(folder, "remote", "get-url", "origin").returncode == 0
+
+
+def fetch_handoffs(settings: HandoffSettings) -> str | None:
+    """Fetch the handoffs branch. Return the reason when the remote gives no answer.
+
+    A remote without the branch is a normal answer.
+    """
+    vault, branch = settings.vault, settings.branch
+    if not has_origin(vault):
+        return None
+    listed = run_git(vault, "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+    if listed.returncode:
+        return git_message(listed)
+    if not listed.stdout.strip():
+        return None
+    fetched = run_git(
+        vault, "fetch", "--quiet", "origin",
+        f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+    )
+    return git_message(fetched) if fetched.returncode else None
+
+
+PUSH_TRIES = 3
+# Two sessions on one computer share the checkout. Git lets one of them write.
+LOCK_TRIES = 25
+LOCK_WAIT = 0.2
+
+
+def _in_scope(name: str) -> bool:
+    root, separator, rest = name.partition("/")
+    return root in HANDOFF_ROOTS and bool(separator and rest)
+
+
+def handoff_name(folder: Path, path: Path) -> str | None:
+    """Return the name of a handoff file in the checkout, or None for anything else."""
+    try:
+        relative = path.relative_to(folder)
+    except ValueError:
+        return None
+    name = relative.as_posix()
+    # A link on the way would let a file from another place in.
+    plain = ".." not in relative.parts and path.resolve() == folder.resolve() / relative
+    return name if plain and _in_scope(name) and path.is_file() else None
+
+
+def _names(result: subprocess.CompletedProcess[str]) -> list[str]:
+    if result.returncode:
+        return []
+    return [name.strip("\n") for name in result.stdout.split("\0") if name.strip("\n")]
+
+
+def _unpushed_range(settings: HandoffSettings, folder: Path) -> str | None:
+    """Name the commits that the remote does not have, or None without a commit."""
+    if run_git(folder, "rev-parse", "--verify", "--quiet", "HEAD").returncode:
+        return None
+    remote = f"refs/remotes/origin/{settings.branch}"
+    known = run_git(folder, "rev-parse", "--verify", "--quiet", remote).returncode == 0
+    return f"{remote}..HEAD" if known else "HEAD"
+
+
+def _allowed_patterns(text: str) -> list[str]:
+    metadata, _body, _error = parse_frontmatter(text)
+    allowed = (metadata or {}).get("allowed_patterns")
+    if not isinstance(allowed, list):
+        return []
+    return [name for name in PERSONAL_CATEGORIES if name in allowed]
+
+
+def _check_push(settings: HandoffSettings, folder: Path, paths: Iterable[Path]) -> list[str]:
+    """Refuse a commit that would carry anything but clean handoffs to a private remote."""
+
+    def refuse(reason: str) -> ToolError:
+        return ToolError(f"not pushed: {reason}", EXIT_PUSH_SCOPE)
+
+    problem = checkout_problem(settings)
+    if problem:
+        raise refuse(f"cannot use {to_posix(folder)}: {problem}")
+    names = []
+    for path in paths:
+        name = handoff_name(folder, path)
+        if name is None:
+            raise refuse(f"{to_posix(path)} is not a file under projects/ or bots/")
+        names.append(name)
+    staged = _names(run_git(folder, "diff", "--cached", "--no-renames", "--name-only", "-z"))
+    unpushed = _unpushed_range(settings, folder)
+    committed = _names(run_git(
+        folder, "log", "-m", "--no-renames", "--format=", "--name-only", "-z", unpushed
+    )) if unpushed else []
+    for name in staged + committed:
+        if not _in_scope(name):
+            raise refuse(
+                f"the branch {settings.branch} holds a change outside projects/ and "
+                f"bots/: {name}"
+            )
+    texts = {name: run_git(folder, "show", f":{name}").stdout for name in staged}
+    for name in names:
+        texts[name] = (folder / name).read_text(encoding="utf-8", errors="replace")
+    for name, text in texts.items():
+        require_clean(text, name, _allowed_patterns(text))
+    doctor = importlib.import_module(
+        f"{__package__}.doctor_vault" if __package__ else "doctor_vault"
+    )
+    privacy = doctor._origin_check(settings.vault)
+    if privacy.status != "PASS":
+        raise refuse(
+            f"the {privacy.name} check does not pass: {privacy.detail}. "
+            f"See private_remote in {settings.place}"
+        )
+    return names
+
+
+def _change_git(folder: Path, *arguments: str) -> None:
+    """Run a git command that writes. Wait while another session holds the lock."""
+    for attempt in range(LOCK_TRIES):
+        result = run_git(folder, *arguments)
+        if not result.returncode:
+            return
+        if "index.lock" not in result.stderr or attempt == LOCK_TRIES - 1:
+            break
+        time.sleep(LOCK_WAIT)
+    raise ToolError(f"the handoff is not committed: {git_message(result)}", EXIT_PUSH_FAILED)
+
+
+def _push(settings: HandoffSettings, folder: Path) -> str:
+    """Push the unpushed commits. Put them on top of newer ones when needed."""
+    branch = settings.branch
+
+    def failed(reason: str) -> ToolError:
+        return ToolError(
+            f"the handoff is committed on this computer but not pushed: {reason}. "
+            "The next handoff command pushes it.",
+            EXIT_PUSH_FAILED,
+        )
+
+    unpushed = _unpushed_range(settings, folder)
+    if not unpushed or run_git(folder, "rev-list", "--count", unpushed).stdout.strip() == "0":
+        return "nothing to push"
+    for attempt in range(1, PUSH_TRIES + 1):
+        # The hooks of the vault check master, so they do not run for this branch.
+        result = run_git(
+            folder, "push", "--quiet", "--no-verify", "--no-follow-tags", "origin",
+            f"refs/heads/{branch}:refs/heads/{branch}",
+        )
+        if not result.returncode:
+            return f"pushed to {branch}"
+        newer = "[rejected]" in result.stderr or "cannot lock ref" in result.stderr
+        if not newer or attempt == PUSH_TRIES:
+            break
+        problem = fetch_handoffs(settings)
+        if problem:
+            raise failed(problem)
+        rebase = run_git(
+            folder, "-c", "rebase.autoStash=true", "-c", "commit.gpgSign=false",
+            "rebase", "--quiet", f"refs/remotes/origin/{branch}",
+        )
+        if rebase.returncode:
+            run_git(folder, "rebase", "--abort")
+            raise failed(f"a conflict with a newer handoff on the remote; {git_message(rebase)}")
+    raise failed(git_message(result))
+
+
+def commit_and_push(settings: HandoffSettings, paths: Iterable[Path], message: str) -> str:
+    """Commit the given handoffs and push every unpushed one. Return what happened.
+
+    This is the only code that runs `git commit` or `git push`. It works only in the
+    handoffs checkout, and only when the vault turns auto_push on. Every check comes
+    before the first change. Without paths it pushes the commits of an earlier call.
+    """
+    if not settings.auto_push:
+        return "not pushed: auto_push is off"
+    folder = settings.vault / HANDOFFS_FOLDER
+    names = _check_push(settings, folder, paths)
+    if names:
+        _change_git(folder, "add", "--force", "--", *names)
+    if run_git(folder, "diff", "--cached", "--quiet").returncode:
+        _change_git(folder, "commit", "--quiet", "--no-gpg-sign", "--message", message)
+    return _push(settings, folder)
+
+
+def handoff_guard(vault: Path) -> list[str]:
+    """Return each way in which real handoffs could reach master or a public framework."""
+    listed = run_git(vault, "ls-files", "-z", "--", f":(top,icase){HANDOFFS_FOLDER}")
+    if listed.returncode:
+        return [f"cannot list the tracked files: {git_message(listed)}"]
+    problems = [
+        f"this branch tracks {name}; handoffs belong only on their own branch"
+        for name in _names(listed)
+    ]
+    try:
+        settings = handoff_settings(vault)
+    except ToolError as error:
+        return [*problems, str(error)]
+    branch = f"refs/heads/{settings.branch}"
+    if not settings.enabled and not run_git(
+        vault, "rev-parse", "--verify", "--quiet", branch
+    ).returncode:
+        problems.append(f'the branch "{settings.branch}" exists, but handoffs are off')
+    return problems

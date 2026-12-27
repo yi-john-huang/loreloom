@@ -1,8 +1,9 @@
 # Frontmatter schemas
 
-Loreloom has two frontmatter contracts:
+Loreloom has three frontmatter contracts:
 
 - **Lightweight Wiki pages** under `Wiki/sources/`, `Wiki/entities/`, `Wiki/concepts/`, `Wiki/synthesis/`, and `Wiki/_review/` use six required fields. Both validator modes check them. The contract is in [`schemas/wiki-page.schema.json`](../schemas/wiki-page.schema.json).
+- **Handoffs** under `Handoffs/projects/` and `Handoffs/bots/` record the state of one coding session or one bot run. The contract is in [`schemas/handoff.schema.json`](../schemas/handoff.schema.json).
 - **Lifecycle notes** everywhere else use the full contract in [`schemas/frontmatter.schema.json`](../schemas/frontmatter.schema.json). Strict mode checks all of it. Daily mode checks only that `type`, `title`, and `status` exist, that `type` matches the folder, and that `created` and `updated` are dates when present. Daily mode accepts any Markdown file in `Sources/`, with or without frontmatter.
 
 ## Lightweight Wiki pages
@@ -46,6 +47,34 @@ Rules that only strict mode adds:
 - a `reviewed` or `evergreen` page cites only owner-reviewed Sources.
 
 The auto-accept rule is in [`CLAUDE.md`](../CLAUDE.md). `scripts/ingest_gate.py` applies it.
+
+## Handoffs
+
+A handoff has `kind: session` or `kind: run`. The handoff tool writes the frontmatter. [`Templates/Handoff session.md`](../Templates/Handoff%20session.md) and [`Templates/Handoff run.md`](../Templates/Handoff%20run.md) show each kind, and [`examples/handoffs/`](../examples/handoffs/) holds one invented example of each.
+
+| Field | Kind | Meaning |
+|---|---|---|
+| `type` | both | `handoff` |
+| `kind` | both | `session` for a coding session, `run` for a bot run |
+| `title` | both | Display name |
+| `agent` | both | The agent or the bot that wrote the handoff |
+| `status` | both | `open`, then `picked-up`, then `closed` |
+| `created` | both | UTC time, for example `2026-12-27T09:00:00Z` |
+| `updated` | both | UTC time of the last status change |
+| `project` | session | Project name; it matches the folder |
+| `repository` | session | Repository name, without the address |
+| `branch` | session | Git branch, or `detached` |
+| `commit` | session | Commit that was checked out, 7 to 40 hex characters |
+| `dirty` | session | `true` when the working tree had uncommitted changes |
+| `bot` | run | Bot name; it matches the folder |
+| `run_id` | run | Name of the run, unique for the bot |
+| `routine` | run | The routine that the bot runs |
+| `vault_commit` | run | `master` commit that the run started from |
+| `picked_up_by` | both, optional | The agent or the run that continued the work |
+| `allowed_patterns` | both, optional | Personal-data categories that the writer allowed: `email`, `phone` |
+| `promoted` | both, optional | Wiki pages that took over lasting facts |
+
+A field of the other kind is an error. Quote names and commits, because YAML reads an unquoted `0123456` as a number.
 
 The rest of this document describes lifecycle notes. Strict mode enforces it.
 

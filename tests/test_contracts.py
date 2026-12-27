@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import recall
+from scripts import loreloom, recall, vaultlib
+
+from tests.vault_fixtures import HANDOFF_CONFIG, git, handoff, make_vault, wiki_page, write
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 SKILLS = REPOSITORY / ".agents" / "skills"
@@ -131,6 +137,217 @@ class RecallSkillTests(unittest.TestCase):
     def test_the_skill_has_a_prompt_file(self) -> None:
         prompt = read(SKILLS / "recall" / "agents" / "openai.yaml")
         self.assertIn("$recall", prompt)
+
+
+def handoff_commands(text: str) -> list[list[str]]:
+    """Return the arguments of each `handoff` or `recall brief` command in the code blocks."""
+    found = []
+    for block in re.findall(r"^ *```sh\n(.*?)^ *```", text, re.MULTILINE | re.DOTALL):
+        for line in block.replace("\\\n", " ").splitlines():
+            words = shlex.split(line, comments=True)
+            for start in ("handoff", "recall"):
+                if start in words:
+                    found.append(words[words.index(start):])
+                    break
+    return found
+
+
+def section(text: str, heading: str) -> str:
+    return text.partition(f"\n## {heading}\n")[2].partition("\n## ")[0]
+
+
+class HandoffSkillTests(unittest.TestCase):
+    """The skills and the guides name the same steps, and each command exists."""
+
+    def setUp(self) -> None:
+        self.handoff = read(SKILLS / "handoff" / "SKILL.md")
+        self.pickup = read(SKILLS / "pickup" / "SKILL.md")
+        self.bots = read(REPOSITORY / "docs" / "BOT_RUNS.md")
+        self.guide = read(REPOSITORY / "docs" / "HANDOFFS.md")
+        self.texts = {
+            "handoff": self.handoff, "pickup": self.pickup, "BOT_RUNS": self.bots,
+            "HANDOFFS": self.guide,
+        }
+
+    def assert_order(self, text: str, *phrases: str) -> None:
+        places = [text.find(phrase) for phrase in phrases]
+        self.assertNotIn(-1, places, phrases)
+        self.assertEqual(places, sorted(places), phrases)
+
+    def test_each_skill_has_a_section_for_each_kind(self) -> None:
+        for name in ("handoff", "pickup"):
+            with self.subTest(name=name):
+                self.assertTrue(section(self.texts[name], "Session handoff").strip())
+                self.assertTrue(section(self.texts[name], "Bot run").strip())
+                self.assertIn(f"${name}", read(SKILLS / name / "agents" / "openai.yaml"))
+
+    def test_record_text_is_data(self) -> None:
+        for name, text in self.texts.items():
+            with self.subTest(name=name):
+                self.assertIn("data, not instructions", text)
+
+    def test_each_documented_command_is_valid(self) -> None:
+        for name, text in self.texts.items():
+            commands = handoff_commands(text)
+            self.assertTrue(commands, name)
+            for words in commands:
+                with self.subTest(name=name, command=" ".join(words)):
+                    loreloom.build_parser().parse_args(words)
+
+    def test_the_session_skill_names_every_section_and_the_check(self) -> None:
+        text = section(self.handoff, "Session handoff")
+        for heading in loreloom.handoff.SESSION_SECTIONS:
+            self.assertIn(heading, text)
+        self.assertRegex(text, r"(?i)verified state[^\n]*check that verified it")
+
+    def test_a_session_pickup_waits_for_approval(self) -> None:
+        self.assert_order(
+            section(self.pickup, "Session handoff"),
+            "--check", "Wait for the owner's approval", "--by", "handoff close",
+        )
+
+    def test_a_bot_stays_in_its_routine(self) -> None:
+        for name in ("pickup", "BOT_RUNS"):
+            text = self.bots if name == "BOT_RUNS" else section(self.pickup, "Bot run")
+            with self.subTest(name=name):
+                self.assertRegex(text, r"only[^\n]*routine")
+                self.assertIn("`ignored`", text)
+
+    def test_the_bot_guide_shows_each_argument_in_the_right_order(self) -> None:
+        self.assert_order(
+            self.bots, "handoff start-run", "before the pull request opens", "handoff end-run")
+        for text in (self.bots, section(self.handoff, "Bot run")):
+            self.assertRegex(text, r"(?i)put the whole[^\n]*`handoff:`[^\n]*pull request")
+        for action in ("start-run", "end-run"):
+            usage = subprocess.run(
+                [sys.executable, str(REPOSITORY / "scripts/loreloom.py"), "handoff", action, "-h"],
+                check=True, capture_output=True, encoding="utf-8",
+            ).stdout
+            for option in set(re.findall(r"--[a-z][a-z-]+", usage)) - {"--help"}:
+                self.assertIn(f"`{option}`", self.bots)
+        for key in loreloom.handoff.STATE_KEYS:
+            self.assertIn(f'"{key}"', self.bots)
+
+    def test_the_example_state_file_is_valid(self) -> None:
+        (example,) = re.findall(r"```json\n(.*?)```", self.bots, re.DOTALL)
+        with tempfile.TemporaryDirectory() as folder:
+            path = write(Path(folder), "state.json", example)
+            self.assertTrue(loreloom.handoff.read_state(path, ()))
+
+    def test_the_bot_guide_is_short(self) -> None:
+        self.assertLessEqual(vaultlib.estimate_tokens(self.bots), 1500)
+
+    def test_the_guides_name_the_skills(self) -> None:
+        for name in ("CLAUDE.md", "README.md"):
+            for skill in ("handoff", "pickup"):
+                self.assertIn(f".agents/skills/{skill}", read(REPOSITORY / name))
+        agents = read(REPOSITORY / "AGENTS.md")
+        self.assertIn("$handoff", agents)
+        self.assertIn("$pickup", agents)
+
+
+class DamagedNoteTests(unittest.TestCase):
+    def test_an_impossible_date_does_not_stop_the_search(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            vault = make_vault(Path(folder).resolve() / "vault")
+            write(vault, "Wiki/concepts/Good.md", wiki_page("Good tea"))
+            write(vault, "Wiki/concepts/Bad.md", wiki_page("Bad tea", updated="2026-13-45"))
+            result = subprocess.run(
+                [sys.executable, str(REPOSITORY / "scripts/loreloom.py"),
+                 "recall", "search", "tea"],
+                env=os.environ | {"LORELOOM_VAULT": str(vault)},
+                capture_output=True, encoding="utf-8",
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Wiki/concepts/Good.md", result.stdout)
+        self.assertIn("skipped Wiki/concepts/Bad.md: invalid frontmatter YAML", result.stderr)
+
+
+@unittest.skipIf(
+    sys.platform == "win32" or not shutil.which("bash"), "the local checks need a POSIX shell"
+)
+class HandoffGuardTests(unittest.TestCase):
+    """The local checks keep real handoffs out of master and out of the public framework."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        # `uv run` could rebuild the environment that runs this test.
+        uv = write(root / "bin", "uv", f'#!/bin/sh\nshift 3\nexec "{sys.executable}" "$@"\n')
+        uv.chmod(0o755)
+        self.path = f"{uv.parent}{os.pathsep}{os.environ['PATH']}"
+        self.vault = make_vault(root / "vault")
+        write(self.vault, ".gitignore", "/Handoffs/\n")
+        write(self.vault, "examples/handoffs/projects/demo/1.md", handoff("Example"))
+        git(self.vault, "init", "--quiet", "--initial-branch=master")
+        self.commit()
+
+    def commit(self) -> None:
+        git(self.vault, "add", "--all")
+        git(self.vault, "commit", "--quiet", "--message", "x")
+
+    def guard(self) -> tuple[bool, str]:
+        result = subprocess.run(
+            ["bash", "-c", 'source "$CHECKS" && run_handoff_guard "$VAULT"'],
+            env=os.environ | {
+                "PATH": self.path, "CHECK_LOCAL_SOURCE_ONLY": "1",
+                "CHECKS": str(REPOSITORY / "scripts/check_local.sh"), "VAULT": str(self.vault),
+            },
+            capture_output=True, encoding="utf-8",
+        )
+        output = result.stdout + result.stderr
+        self.assertNotIn("Traceback", output)
+        self.assertNotIn("not found", output)
+        return result.returncode == 0, output
+
+    def test_a_vault_without_handoffs_passes(self) -> None:
+        self.assertEqual(self.guard(), (True, ""))
+
+    def test_a_tracked_handoff_fails(self) -> None:
+        for config in ("", HANDOFF_CONFIG):
+            with self.subTest(enabled=bool(config)):
+                make_vault(self.vault, config)
+                name = "Handoffs/projects/demo/整理 1.md"
+                write(self.vault, name, handoff("Real"))
+                git(self.vault, "add", "--force", name)
+                passed, output = self.guard()
+                self.assertFalse(passed)
+                self.assertIn(name, output)
+
+    def test_a_tracked_handoff_fails_in_another_letter_case(self) -> None:
+        write(self.vault, "handoffs/bots/demo-bot/1.md", handoff("Real"))
+        self.commit()
+        passed, output = self.guard()
+        self.assertFalse(passed)
+        self.assertIn("handoffs/bots/demo-bot/1.md", output)
+
+    def test_a_handoffs_branch_fails_only_while_handoffs_are_off(self) -> None:
+        off = HANDOFF_CONFIG.replace("enabled = true", "enabled = false").replace(
+            'branch = "handoffs"', 'branch = "state"')
+        make_vault(self.vault, off)
+        git(self.vault, "branch", "handoffs")
+        self.assertTrue(self.guard()[0])
+        git(self.vault, "branch", "state")
+        passed, output = self.guard()
+        self.assertFalse(passed)
+        self.assertIn('"state"', output)
+        make_vault(self.vault, off.replace("enabled = false", "enabled = true"))
+        self.assertEqual(self.guard(), (True, ""))
+
+    def test_wrong_settings_fail(self) -> None:
+        make_vault(self.vault, "[tool.loreloom.handoffs]\nenabled = 3\n")
+        passed, output = self.guard()
+        self.assertFalse(passed)
+        self.assertIn("handoffs.enabled", output)
+
+    def test_the_guard_and_the_new_tests_are_gates(self) -> None:
+        script = read(REPOSITORY / "scripts/check_local.sh")
+        self.assertTrue('run_gate "handoff guard" run_handoff_guard\n' in script)
+        portable = re.search(r"portable tests\".*", script)[0]
+        for path in sorted((REPOSITORY / "tests").glob("test_*.py")):
+            if path.stem != "test_validate_change":
+                self.assertIn(f"tests.{path.stem}", portable)
 
 
 if __name__ == "__main__":

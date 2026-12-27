@@ -193,6 +193,39 @@ class DoctorVaultTests(unittest.TestCase):
                     ),
                 )
 
+    def test_a_declared_private_origin_passes(self) -> None:
+        token = "to" + "ken123"
+        self.write("pyproject.toml", '[tool.loreloom.handoffs]\nprivate_remote = "Owner/Vault"\n')
+        subprocess.run(["git", "remote", "add", "origin", "x"], cwd=self.repo, check=True)
+
+        def status(address: str, push: str | None = None) -> str:
+            for name, value in (("url", address), ("pushurl", push or address)):
+                subprocess.run(
+                    ["git", "config", f"remote.origin.{name}", value], cwd=self.repo, check=True
+                )
+            check = doctor_vault._origin_check(self.repo)
+            self.assertNotIn(token, check.detail)
+            return check.status
+
+        private = "https://github.com/owner/vault.git"
+        other = "https://github.com/owner/other.git"
+        framework = "https://github.com/yi-john-huang/loreloom.git"
+        self.assertEqual(status(private), "PASS")
+        self.assertEqual(status("git" + "@" + "github.com:OWNER/vault"), "PASS")
+        self.assertEqual(status(f"https://user:{token}" + "@" + "github.com/owner/vault"), "PASS")
+        self.assertEqual(status(other), "WARN")
+        self.assertEqual(status(private, push=other), "WARN")
+        self.assertEqual(status(private.replace("github.com", "example.invalid")), "WARN")
+        self.assertEqual(status(private, push=framework), "FAIL")
+        self.assertEqual(status(f"https://{token}" + "@" + framework[8:]), "FAIL")
+        for text in ("", '[tool.loreloom.handoffs]\nprivate_remote = ""\n',
+                     "[tool.loreloom.handoffs]\nprivate_remote = 7\n", "not toml"):
+            self.write("pyproject.toml", text)
+            self.assertEqual(status(private), "WARN", text)
+        self.write("pyproject.toml",
+                   '[tool.loreloom.handoffs]\nprivate_remote = "yi-john-huang/loreloom"\n')
+        self.assertEqual(status(framework), "FAIL")
+
     def test_malformed_or_unsafe_obsidian_settings_fail(self) -> None:
         self.write(".obsidian/app.json", "not-json")
         checks = self.by_name(self.run_core())

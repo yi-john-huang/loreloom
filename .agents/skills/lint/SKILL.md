@@ -1,6 +1,6 @@
 ---
 name: lint
-description: Default lightweight Loreloom health check for the Wiki. Reports orphan pages, broken wikilinks, stale pages, unresolved contradictions, low-confidence pages, pages missing from index.md, and the review backlog. Use for a weekly check or when the owner says lint, check, or health. Read-only until the owner approves a repair.
+description: Default lightweight Loreloom health check for the Wiki. Reports orphan pages, broken wikilinks, stale pages, unresolved contradictions, low-confidence pages, pages missing from index.md, bots that missed a run, and the review backlog. Use for a weekly check or when the owner says lint, check, or health. Read-only until the owner approves a repair.
 ---
 
 # Lint
@@ -23,6 +23,8 @@ Produce one report on the state of the Wiki. Change nothing during the report pa
    ```
 
    Add `--stale-days <N>` when the owner wants a different age limit. The default is 180 days.
+
+   When the vault uses handoffs, the report also names each bot that missed a run. It reads the checkout on this computer. When a bot is named, run `git -C Handoffs pull --rebase` and then run the report again, because the newest handoff can still be on the remote.
 4. Read each page that the report lists under contradictions or under reviewed pages that fail the auto-accept rule. Confirm the finding and note the two claims and their sources.
 5. Search `log.md` for `Needs review:` lines and for `review` entry headings, with line numbers. An item is still open when no later `review` entry names the same page.
 6. Write the report in this order. Give exact paths.
@@ -34,6 +36,7 @@ Produce one report on the state of the Wiki. Change nothing during the report pa
    6. Low-confidence pages.
    7. Orphan pages and pages missing from `index.md`.
    8. Stale pages.
+   9. Bots that missed a run, with the date of the newest run handoff.
 7. Recommend at most five repairs. Order them by risk to the owner: wrong claims first, then missing links, then tidiness.
 
 ## Repairs

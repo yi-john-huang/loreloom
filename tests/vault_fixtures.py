@@ -5,6 +5,8 @@ Every value here is invented. No text from a real vault belongs in this file.
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 from random import Random
 
@@ -23,6 +25,46 @@ def vault_config(extra: str = "") -> str:
         'validation_mode = "daily"\n\n'
         f"{extra}"
     )
+
+
+def git(folder: Path, *arguments: str) -> str:
+    """Run git with an invented author and without the settings of this computer."""
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith("GIT_")
+    } | {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "tests@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "tests@example.invalid",
+    }
+    return subprocess.run(
+        ["git", "-C", str(folder), *arguments],
+        check=True, capture_output=True, encoding="utf-8", env=environment,
+    ).stdout.strip()
+
+
+def make_repository(root: Path, origin: str | None = None) -> Path:
+    """Create a Git repository without a commit."""
+    root.mkdir(parents=True, exist_ok=True)
+    git(root, "init", "--quiet", "--initial-branch=main")
+    if origin is not None:
+        git(root, "remote", "add", "origin", origin)
+    return root
+
+
+HANDOFF_CONFIG = """[tool.loreloom.handoffs]
+enabled = true
+auto_push = false
+branch = "handoffs"
+private_remote = ""
+repositories = ["Demo-App", "notes"]
+
+[tool.loreloom.handoffs.bots.demo-bot]
+routine = "garden-digest"
+interval_hours = 24
+"""
 
 
 def make_vault(root: Path, extra_config: str = "") -> Path:

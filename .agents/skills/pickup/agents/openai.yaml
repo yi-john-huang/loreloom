@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pickup"
+  short_description: "Continue from an earlier handoff"
+  default_prompt: "Use $pickup to find the open handoff for this repository, check it, and propose the next step before you change a file."

@@ -16,7 +16,6 @@ import math
 import operator
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -24,10 +23,9 @@ import unicodedata
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field, fields
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple
-from urllib.parse import unquote, urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -35,6 +33,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import vaultlib  # noqa: E402  (it reports a missing PyYAML)
 import yaml  # noqa: E402
+from vaultlib import one_line  # noqa: E402
 
 SEARCH_FOLDERS = (
     "Wiki/sources",
@@ -54,6 +53,8 @@ DEFAULT_LIMIT = 10
 
 BRIEF_TOKENS = 1500
 BRIEF_TITLE_LENGTH = 120
+# A bot is late when its newest handoff is older than its interval plus this time.
+MISSED_GRACE_HOURS = 12
 
 CACHE_PATH = Path(".loreloom") / "recall-cache.json"
 # A page changed this recently can change again without a new time stamp on some
@@ -523,12 +524,6 @@ def open_records(vault: Path) -> tuple[list[Record], list[Problem]]:
     return records, problems
 
 
-def one_line(value: str | None) -> str:
-    """Render a field for text output: one line, no control characters."""
-    text = "".join(char if char.isprintable() else " " for char in value or "")
-    return " ".join(text.split()) or "-"
-
-
 def _json_text(document: Any) -> str:
     """Render JSON with readable CJK text, but escape what a terminal may obey."""
     text = json.dumps(document, ensure_ascii=False, indent=2)
@@ -568,50 +563,51 @@ def run_search(options: argparse.Namespace) -> int:
     return vaultlib.EXIT_OK
 
 
-def _origin_name(origin: str) -> str:
-    """Return the last part of the path in a Git remote, or "" without a path.
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
-    The host, the user, the query, and the fragment are never returned, because
-    each of them can hold a credential.
+
+@dataclass(frozen=True)
+class BotState:
+    """When a listed bot last handed off, and whether it stopped."""
+
+    name: str
+    newest: datetime | None
+    limit_hours: float
+    late: bool
+
+    def __str__(self) -> str:
+        if self.newest is None:
+            text = "no run handoff yet"
+        else:
+            text = f"newest run handoff {self.newest:%Y-%m-%dT%H:%M:%SZ}"
+            if self.late:
+                text += f" | MISSED: older than {self.limit_hours:g} hours"
+        return f"{one_line(self.name)} | {text}"
+
+
+def bot_states(settings: vaultlib.HandoffSettings, now: datetime) -> list[BotState]:
+    """Return the state of each listed bot. It is empty when handoffs are off.
+
+    It reads the checkout on this computer and makes no network call.
     """
-    if "://" in origin:
-        try:
-            path = urlsplit(origin).path
-        except ValueError:
-            return ""
-    else:
-        path = re.split(r"[?#]", origin)[0]
-    path = vaultlib.to_posix(path).rstrip("/")
-    path = path.removesuffix("/.git").removesuffix(".git")
-    name = re.split(r"[/:@]", path)[-1]
-    return unquote(name) if "://" in origin else name
-
-
-def repository_name(folder: Path) -> str:
-    """Name the Git repository of a folder: from origin, else the top folder.
-
-    A credential in the origin URL is never returned.
-    """
-
-    def git(*arguments: str) -> str | None:
-        try:
-            result = subprocess.run(
-                ["git", "-C", str(folder), *arguments],
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-        except OSError:
-            return None
-        return result.stdout.strip() if result.returncode == 0 else None
-
-    top = git("rev-parse", "--show-toplevel")
-    if not top:
-        raise vaultlib.ToolError(
-            f"{vaultlib.to_posix(folder)} is not inside a Git repository; "
-            "use --project or --bot"
-        )
-    return _origin_name(git("remote", "get-url", "origin") or "") or Path(top).name
+    states = []
+    for bot in settings.bots if settings.enabled else ():
+        moments = []
+        for path in (settings.vault / "Handoffs" / "bots" / bot.name).glob("*.md"):
+            metadata = vaultlib.load_frontmatter(path)[0] or {}
+            created = _moment(metadata.get("created"))
+            if metadata.get("type") == "handoff" and metadata.get("kind") == "run" and created:
+                moment = datetime.fromisoformat(created)
+                moments.append(
+                    moment.astimezone(timezone.utc) if moment.tzinfo
+                    else moment.replace(tzinfo=timezone.utc)
+                )
+        newest = max(moments, default=None)
+        limit = bot.interval_hours + MISSED_GRACE_HOURS
+        late = newest is None or now - newest > timedelta(hours=limit)
+        states.append(BotState(bot.name, newest, limit, late))
+    return states
 
 
 def _brief_line(record: Record) -> str:
@@ -631,12 +627,13 @@ def _brief_line(record: Record) -> str:
 
 
 def build_brief(
-    subject: str, sections: list[tuple[str, list[Record]]], invalid: int = 0
+    subject: str, sections: list[tuple[str, list[Record]]], invalid: int = 0,
+    footer: str = "",
 ) -> str:
     """Render the brief. It holds titles and dates only, never body text.
 
     Lines are added in order until the next one would pass the token cap. The
-    last line then states how many items are missing.
+    last line then states how many items are missing. The footer always stays.
     """
 
     def omitted(count: int) -> str:
@@ -647,7 +644,7 @@ def build_brief(
         if invalid:
             noun = "handoff" if invalid == 1 else "handoffs"
             parts.append(f"{invalid} {noun} with invalid frontmatter skipped")
-        return "; ".join(parts) + ".\n" if parts else ""
+        return ("; ".join(parts) + ".\n" if parts else "") + footer
 
     total = sum(len(records) for _heading, records in sections)
     if not total:
@@ -674,10 +671,29 @@ def _newest_first(records: Iterable[Record], name: str) -> list[Record]:
 def run_brief(options: argparse.Namespace) -> int:
     bot = options.bot
     project = options.project
-    if bot is None and project is None:
-        project = repository_name(Path.cwd())
-    records, problems = open_records(vaultlib.resolve_vault().path)
-    if bot is not None:
+    if bot is None and project is None and not options.owner:
+        here = Path.cwd()
+        project = vaultlib.repository_name(here)
+        if project is None:
+            raise vaultlib.ToolError(
+                f"{vaultlib.to_posix(here)} is not inside a Git repository; "
+                "use --project, --bot, or --owner"
+            )
+    vault = vaultlib.resolve_vault().path
+    footer = ""
+    if options.owner:
+        states = bot_states(vaultlib.handoff_settings(vault), _now())
+        footer = "Bots:\n" + "".join(f"- {state}\n" for state in states) if states else ""
+    records, problems = open_records(vault)
+    if options.owner:
+        subject = "all projects"
+        folder = "handoffs/"
+        sessions = (
+            record for record in records
+            if record.is_handoff and record.kind == "session" and record.status == "open"
+        )
+        sections = [("Open handoffs, newest first", _newest_first(sessions, "created"))]
+    elif bot is not None:
         subject = f"bot {one_line(bot)}"
         folder = f"handoffs/bots/{bot}/"
         runs = [
@@ -706,7 +722,7 @@ def run_brief(options: argparse.Namespace) -> int:
     invalid = sum(
         problem.path.casefold().startswith(folder.casefold()) for problem in problems
     )
-    print(build_brief(subject, sections, invalid), end="")
+    print(build_brief(subject, sections, invalid, footer), end="")
     return vaultlib.EXIT_OK
 
 
@@ -838,12 +854,16 @@ def add_commands(commands: Any) -> None:
     brief = actions.add_parser(
         "brief",
         help="list open handoffs and recent pages in a few lines",
-        description="Print paths, titles, and dates only. Without --project or "
-        "--bot, the project is the current Git repository.",
+        description="Print paths, titles, and dates only. Without --project, "
+        "--bot, or --owner, the project is the current Git repository.",
     )
     selector = brief.add_mutually_exclusive_group()
     selector.add_argument("--project", type=_name)
     selector.add_argument("--bot", type=_name)
+    selector.add_argument(
+        "--owner", action="store_true",
+        help="open handoffs of every project, and each bot that missed a run",
+    )
     brief.set_defaults(run=run_brief)
 
     bench = actions.add_parser(

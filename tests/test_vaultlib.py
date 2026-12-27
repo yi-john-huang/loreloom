@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import tempfile
 import time
@@ -49,6 +51,9 @@ class GitMessageTests(unittest.TestCase):
              "error: failed to push to 'https://example.com/a.git'"),
             ("ssh: no route\n", "ssh: no route"),
             ("", "git exit status 3"),
+            ("fatal: cannot open 'https://u:p" + "@" + "ss" + "@" + "example.com/a.git?token=x#y': no\n",
+             "fatal: cannot open 'https://example.com/a.git': no"),
+            ("fatal: \x1b[31mred\x9b\n", "fatal: [31mred"),
         ):
             with self.subTest(text=text):
                 result = subprocess.CompletedProcess(["git"], 3, "", text)
@@ -193,6 +198,14 @@ SECRETS = {
         "client_secret = '" + "q7_" * 6 + "'",
         "Authorization: Bearer " + "abc123" * 4,
         "https://" + "demo:" + "pass1" + "@host.invalid/repo.git",
+        "https://" + "Ab3dEf7hIj1k" + "@localhost/repo.git",
+        "AI" + "za" + "Sy" + "a1B2-" * 7,
+        "AS" + "IA" + "ABCD1234" * 2,
+        "sk" + "_live_" + "a1B2" * 6,
+        "gl" + "pat-" + "a1B2_" * 4,
+        "password: " + "correct-horse-battery-staple",
+        "secret: " + "my_secret_pass_phrase",
+        "token: " + "ab/cd+ef" * 4 + "==",
     ],
     "private-key": [
         "-----BEGIN " + "PRIVATE KEY-----",
@@ -244,6 +257,12 @@ token = $GITHUB_TOKEN_FOR_THE_DEMO, token: <your-token-goes-here>
 api_key = os.environ["DEMO_KEY"], token = read_token_from_store()
 A post: https://example.invalid/demo/status/""" + "4242" * 4 + """ in a link.
 The token: short. A monkey: abcdefghijklmnopqrstuvwxyz. Password: ask the owner.
+Updated key: scripts/validate_vault.py, key: "docs/HANDOFFS.md". See token: https://docs.example.com/auth.
+JSON key: "allowed_patterns", sort(key=operator.itemgetter), key: allowed_patterns.
+密碼：請使用者自行到設定頁確認並更新系統的驗證方式。金鑰：請不要把它寫在這裡，也不要傳給別人。
++2026-12-27
++20261227 and +1766800000 and +2026-12-27T09:00:00Z
+Clone ssh://deploy""" + "@" + """host/repo.git or https://owner""" + "@" + """host/repo.git.
 Remote git""" + "@" + """github.com:owner/repo.git, package react@18.2.0, time zone +0800, 09:00.
 """
         self.assertEqual(vaultlib.screen(clean), [])
@@ -257,7 +276,8 @@ Remote git""" + "@" + """github.com:owner/repo.git, package react@18.2.0, time z
 
     def test_a_long_line_is_screened_quickly(self) -> None:
         started = time.monotonic()
-        for part in ("a", "a.", "key", "1", "1 ", "+1", "eyJ", "sk-", "://a:"):
+        for part in ("a", "a.", "key", "1", "1 ", "+1", "eyJ", "sk-", "://a:",
+                     "key:a.", "key: a/", "password=a", "https://a", "@://"):
             vaultlib.screen(part * 100_000)
         self.assertLess(time.monotonic() - started, 5)
 
@@ -285,6 +305,21 @@ Remote git""" + "@" + """github.com:owner/repo.git, package react@18.2.0, time z
                 with self.assertRaises(vaultlib.ToolError) as caught:
                     vaultlib.require_clean("clean", "the draft", [category])
                 self.assertEqual(caught.exception.code, vaultlib.EXIT_USAGE)
+
+class NameTests(unittest.TestCase):
+    def test_a_name_must_work_as_a_folder_on_every_system(self) -> None:
+        schema = json.loads(
+            (Path(__file__).resolve().parents[1] / "schemas/handoff.schema.json").read_text())
+        rule = re.compile(schema["$defs"]["name"]["pattern"])
+        good = ("a", "demo-bot", "my bot", "園藝", ".hidden", "a.b", "console", "com10", "2026-12-27")
+        bad = ("", " ", "   ", " a", "a ", "a.", ".", "..", "...", "CON", "nul.txt", "Com1", "a/b",
+               "a\\b", "a:b", "a\nb", "a\x7f", "a\x9bb", "a\u3000")
+        for names, expected in ((good, True), (bad, False)):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(vaultlib.is_name(name), expected)
+                    self.assertEqual(rule.search(name) is not None, expected)
+
 
 class HandoffIdentityTests(unittest.TestCase):
     def setUp(self) -> None:

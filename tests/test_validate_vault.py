@@ -2320,6 +2320,13 @@ class HandoffValidationTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"{self.page}: invalid YAML", output)
 
+    def test_text_that_a_terminal_obeys_is_not_printed(self) -> None:
+        text = handoff("Bad", owner='"\\e[31mBAD"')
+        write(self.repo, self.SESSION, text)
+        errors = validate_vault.handoff_errors()
+        self.assertTrue(errors)
+        self.assertNotIn("\x1b", "".join(errors))
+
     def test_a_missing_schema_is_an_error(self) -> None:
         self.add_handoffs()
         (self.repo / "schemas/handoff.schema.json").unlink()

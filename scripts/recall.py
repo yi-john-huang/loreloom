@@ -524,15 +524,6 @@ def open_records(vault: Path) -> tuple[list[Record], list[Problem]]:
     return records, problems
 
 
-def _json_text(document: Any) -> str:
-    """Render JSON with readable CJK text, but escape what a terminal may obey."""
-    text = json.dumps(document, ensure_ascii=False, indent=2)
-    return "".join(
-        char if char.isprintable() or char == "\n" else json.dumps(char)[1:-1]
-        for char in text
-    )
-
-
 def run_search(options: argparse.Namespace) -> int:
     records, _problems = open_records(vaultlib.resolve_vault().path)
     filters = {name: getattr(options, name) for name in FILTER_NAMES}
@@ -554,7 +545,7 @@ def run_search(options: argparse.Namespace) -> int:
                 for score, record in results
             ],
         }
-        print(_json_text(document))
+        print(vaultlib.json_text(document, indent=2))
     elif results:
         for _score, record in results:
             print("\t".join(one_line(getattr(record, name)) for name in TEXT_FIELDS))

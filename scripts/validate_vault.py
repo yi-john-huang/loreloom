@@ -849,7 +849,8 @@ def handoff_errors() -> list[str]:
         owner = metadata.get(field)
         if isinstance(owner, str) and owner != parts[2]:
             errors.append(f"{name}: {field}: must match the folder '{parts[2]}' (found '{owner}')")
-    return errors
+    # A handoff can hold text that a terminal obeys.
+    return [vaultlib.one_line(error) for error in errors]
 
 
 def safe_asset_path(raw: str) -> Path | None:

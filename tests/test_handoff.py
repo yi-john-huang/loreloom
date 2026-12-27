@@ -358,6 +358,13 @@ class WriteSessionTests(HandoffCase):
         text = next(iter(self.files().values())).decode()
         self.assertEqual(re.findall(r"^# .*", text, re.MULTILINE), ["# Fix the Parser: part 2"])
 
+    def test_a_control_character_never_breaks_the_frontmatter(self) -> None:
+        for number, char in enumerate(("\x7f", "\x9b", "\x1b", "\ufeff", "\u2028")):
+            text = handoff.render({"type": "handoff", "title": f"a{char}b"}, "body\n")
+            self.assertEqual(frontmatter(text)["title"], f"a{char}b")
+            self.assertNotIn(char, text.partition("\n---\n")[0])
+            self.assertEqual(handoff._one_line(f"a{char}b", "title"), "a b", number)
+
     def test_a_missing_section_is_named(self) -> None:
         for name in SECTIONS["session"]:
             with self.subTest(missing=name):
@@ -689,6 +696,12 @@ Wrote the digest. ## Processed (99)
         self.assertIn("2026-12-27", result.err)
         self.assertEqual(self.files(), before)
         self.assertEqual(self.end_run(run_id="2026-12-28").code, 0)
+
+    def test_text_that_a_terminal_obeys_is_removed(self) -> None:
+        self.assert_refused(self.end_run(STATE | {"pending": ["\x1b"]}), 2, "pending")
+        self.assertEqual(self.end_run(STATE | {"pending": ["a\x1b[31mb\x9bc\x7f"]}).code, 0)
+        (text,) = self.files().values()
+        self.assertIn("- a [31mb c\n", text.decode())
 
     def test_a_wrong_key_is_named(self) -> None:
         for key in STATE:

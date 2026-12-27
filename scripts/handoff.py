@@ -34,7 +34,7 @@ RUN_LISTS = {  # Key in the state file: section of the handoff.
 }
 STATE_KEYS = ("summary", *RUN_LISTS, "ignored")
 RUNS_FOLDER = Path(".loreloom") / "runs"
-NO_PRIOR_STATE = "no prior state: fetch failed"
+NO_PRIOR_STATE = "no prior state"
 SLUG_LENGTH = 40
 # These values are plain words, true, or false. Every other value is quoted, because
 # YAML reads an unquoted 0123456 as a number.
@@ -50,7 +50,7 @@ def _add_worktree(settings: vaultlib.HandoffSettings) -> None:
     vault, branch = settings.vault, settings.branch
 
     def git(folder: Path, *arguments: str) -> None:
-        result = vaultlib.run_git(folder, *arguments)
+        result = vaultlib.run_git(folder, *vaultlib.NO_HOOKS, *arguments)
         if result.returncode:
             raise vaultlib.ToolError(
                 f"cannot create {vaultlib.to_posix(vault / FOLDER)}: "
@@ -69,7 +69,7 @@ def _add_worktree(settings: vaultlib.HandoffSettings) -> None:
             FOLDER, f"origin/{branch}")
         return
     new = vaultlib.run_git(
-        vault, "worktree", "add", "--quiet", "--orphan", "-b", branch, FOLDER
+        vault, *vaultlib.NO_HOOKS, "worktree", "add", "--quiet", "--orphan", "-b", branch, FOLDER
     )
     if new.returncode:
         # Git before 2.42 has no --orphan here. Empty a detached checkout instead.
@@ -107,55 +107,12 @@ def set_up(settings: vaultlib.HandoffSettings) -> Path:
     return folder
 
 
-def _keep_files(folder: Path) -> list[Path]:
-    """Return the empty files that keep projects/ and bots/ in the branch."""
-    paths = [folder / name / ".keep" for name in vaultlib.HANDOFF_ROOTS]
-    return [path for path in paths if path.is_file()]
-
-
-def _take_newer(settings: vaultlib.HandoffSettings) -> str | None:
-    """Put the fetched commits below the local ones. Return the reason when it fails."""
-    folder = settings.vault / FOLDER
-    remote = f"refs/remotes/origin/{settings.branch}"
-    if not _branch_exists(settings.vault, remote):
-        return None
-    for path in _keep_files(folder):
-        name = path.relative_to(folder).as_posix()
-        if vaultlib.run_git(folder, "ls-files", "--error-unmatch", name).returncode:
-            path.unlink()  # Git refuses to write over a file that it does not know.
-    if not _branch_exists(folder, "HEAD"):
-        result = vaultlib.run_git(folder, "merge", "--quiet", "--ff-only", remote)
-        return vaultlib.git_message(result) if result.returncode else None
-
-    def rebase(*arguments: str) -> str | None:
-        result = vaultlib.run_git(
-            folder, "-c", "rebase.autoStash=true", "-c", "commit.gpgSign=false",
-            "rebase", "--quiet", *arguments, remote,
-        )
-        if not result.returncode:
-            return None
-        vaultlib.run_git(folder, "rebase", "--abort")
-        return vaultlib.git_message(result)
-
-    problem = rebase()
-    if problem:
-        changed = vaultlib.run_git(
-            folder, "log", "--no-renames", "--format=", "--name-only", f"{remote}..HEAD"
-        ).stdout.split("\n")
-        # Two computers can pick up the same run handoff. The status on the remote
-        # wins, so that one bot does not stop until the owner repairs the branch.
-        # During a rebase, "ours" is the remote side.
-        if all(name.startswith("bots/") for name in changed if name):
-            problem = rebase("--strategy-option=ours")
-    return problem
-
-
 def sync(settings: vaultlib.HandoffSettings) -> None:
     """Take newer handoffs before a session step. Offline, the local state is used."""
     if not settings.auto_push:
         return
     vaultlib.require_checkout(settings)
-    problem = vaultlib.fetch_handoffs(settings) or _take_newer(settings)
+    problem = vaultlib.fetch_handoffs(settings) or vaultlib.take_newer(settings)
     if problem:
         _note(f"could not take newer handoffs from the remote: {problem}")
 
@@ -186,8 +143,13 @@ def require_name(value: str, label: str) -> str:
     return value
 
 
+def _plain_text(value: str) -> str:
+    """Return the text on one line, without a character that a terminal may obey."""
+    return " ".join("".join(c if c.isprintable() else " " for c in value).split())
+
+
 def _one_line(value: str, label: str) -> str:
-    text = " ".join(value.split())
+    text = _plain_text(value)
     if not text:
         raise vaultlib.ToolError(f"the {label} is empty")
     return text
@@ -230,7 +192,7 @@ def render(fields: dict[str, Any], body: str) -> str:
     lines = []
     for name, value in fields.items():
         plain = name in PLAIN_FIELDS and not isinstance(value, bool)
-        lines.append(f"{name}: {value if plain else json.dumps(value, ensure_ascii=False)}")
+        lines.append(f"{name}: {value if plain else vaultlib.json_text(value)}")
     return "---\n" + "\n".join(lines) + f"\n---\n\n# {fields['title']}\n\n{body}"
 
 
@@ -292,11 +254,12 @@ def run_write_session(options: argparse.Namespace) -> int:
     if options.allow_pattern:
         fields["allowed_patterns"] = sorted(set(options.allow_pattern))
     name = f"{now:%Y%m%dT%H%M%SZ}-{_slug(agent)}-{_slug(title)}.md"
-    path = create(
-        settings, f"projects/{project}/{name}", render(fields, body), options.allow_pattern
-    )
-    print(vaultlib.to_posix(path))
-    print(vaultlib.commit_and_push(settings, [path], f"Add handoff {path.stem}"))
+    with vaultlib.handoffs_lock(settings):
+        path = create(
+            settings, f"projects/{project}/{name}", render(fields, body), options.allow_pattern
+        )
+        print(vaultlib.to_posix(path))
+        print(vaultlib.commit_and_push(settings, [path], f"Add handoff {path.stem}"))
     return vaultlib.EXIT_OK
 
 
@@ -339,7 +302,7 @@ def change(path: Path, updates: dict[str, str], extra: str = "") -> None:
     lines = block.split(line_end)
     for name, value in updates.items():
         plain = name in PLAIN_FIELDS
-        line = f"{name}: {value if plain else json.dumps(value, ensure_ascii=False)}"
+        line = f"{name}: {value if plain else vaultlib.json_text(value)}"
         places = [i for i, old in enumerate(lines) if old.startswith(f"{name}:")]
         if places:
             lines[places[0]] = line
@@ -380,7 +343,8 @@ def require_state(path: Path, metadata: dict[str, Any], kind: str, status: str) 
         raise vaultlib.ToolError(f"{name} is not a {kind} handoff")
     if metadata.get("status") != status:
         raise vaultlib.ToolError(
-            f'{name} has status "{metadata.get("status")}"; this step needs "{status}"'
+            f'{name} has status "{vaultlib.one_line(str(metadata.get("status")))}"; '
+            f'this step needs "{status}"'
         )
 
 
@@ -430,12 +394,13 @@ def run_pickup(options: argparse.Namespace) -> int:
         return vaultlib.EXIT_OK
     vaultlib.require_repository(settings, here)
     agent = _one_line(options.by, "name of the agent")
-    sync(settings)
-    path = find(settings, options.path)
-    require_state(path, read(path)[0], "session", "open")
-    change(path, {"status": "picked-up", "updated": _moment(_now()), "picked_up_by": agent})
-    print(vaultlib.to_posix(path))
-    print(vaultlib.commit_and_push(settings, [path], f"Pick up handoff {path.stem}"))
+    with vaultlib.handoffs_lock(settings):
+        sync(settings)
+        path = find(settings, options.path)
+        require_state(path, read(path)[0], "session", "open")
+        change(path, {"status": "picked-up", "updated": _moment(_now()), "picked_up_by": agent})
+        print(vaultlib.to_posix(path))
+        print(vaultlib.commit_and_push(settings, [path], f"Pick up handoff {path.stem}"))
     return vaultlib.EXIT_OK
 
 
@@ -449,25 +414,25 @@ def _wiki_link(page: str) -> str:
 def run_close(options: argparse.Namespace) -> int:
     settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
     vaultlib.require_repository(settings, Path.cwd())
-    sync(settings)
-    path = find(settings, options.path)
-    require_state(path, read(path)[0], "session", "picked-up")
     links = [f"- {_wiki_link(page)}" for page in options.promoted] or ["- None"]
-    change(
-        path,
-        {"status": "closed", "updated": _moment(_now())},
-        "\n## Promoted\n\n" + "\n".join(links) + "\n",
-    )
-    print(vaultlib.to_posix(path))
-    print(vaultlib.commit_and_push(settings, [path], f"Close handoff {path.stem}"))
+    with vaultlib.handoffs_lock(settings):
+        sync(settings)
+        path = find(settings, options.path)
+        require_state(path, read(path)[0], "session", "picked-up")
+        change(
+            path,
+            {"status": "closed", "updated": _moment(_now())},
+            "\n## Promoted\n\n" + "\n".join(links) + "\n",
+        )
+        print(vaultlib.to_posix(path))
+        print(vaultlib.commit_and_push(settings, [path], f"Close handoff {path.stem}"))
     return vaultlib.EXIT_OK
 
 
 def _plain_line(value: Any) -> str | None:
     """Return text as one line that cannot start a heading, or None for other values."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return re.sub(r"\A(?=#)", r"\\", " ".join(value.split()))
+    text = _plain_text(value) if isinstance(value, str) else ""
+    return re.sub(r"\A(?=#)", r"\\", text) if text else None
 
 
 def read_state(path: Path, allowed: Sequence[str]) -> dict[str, Any]:
@@ -566,7 +531,7 @@ def _uncommitted(folder: Path, bot: str, runs: Sequence[Path]) -> list[Path]:
         folder, "--literal-pathspecs", "ls-files", "-z", "--modified", "--others",
         "--", f"bots/{bot}", *(f"{name}/.keep" for name in vaultlib.HANDOFF_ROOTS),
     ).stdout.split("\0")
-    known = {*runs, *_keep_files(folder)}
+    known = {*runs, *vaultlib.keep_files(folder)}
     return [path for path in map(folder.joinpath, filter(None, names)) if path in known]
 
 
@@ -600,8 +565,8 @@ def write_run(
             "the vault has no origin/master; pass the commit of the run with --vault-commit"
         )
     state = read_state(options.state, options.allow_pattern)
-    if run.get("fetch_failed"):
-        state["summary"] += f"\n\nNote: {NO_PRIOR_STATE}."
+    if run.get("no_prior_state"):
+        state["summary"] += f"\n\nNote: {NO_PRIOR_STATE}: {run['no_prior_state']}."
     for path, metadata in run_handoffs(folder, bot.name):
         if str(metadata.get("run_id")) == options.run_id:
             raise vaultlib.ToolError(
@@ -647,15 +612,35 @@ def pick_up_runs(
     return sorted(picked, key=lambda record: (record.created or "", record.path))
 
 
+def _lost_state(settings: vaultlib.HandoffSettings) -> str | None:
+    """Take the newer handoffs. Return why the state of the last run is not known."""
+    if not settings.auto_push:
+        return None  # The owner moves the branch, so this computer has the state.
+    problem = vaultlib.fetch_handoffs(settings)
+    if problem:
+        _note(f"could not reach the remote: {problem}")
+        return "fetch failed"
+    problem = vaultlib.take_newer(settings)
+    if problem:
+        # The local copy can be old. A new commit would only add to the conflict.
+        _note(
+            f"the handoffs on the remote have a conflict with this computer: {problem}. "
+            f"Repair it with `git -C {FOLDER} pull --rebase`"
+        )
+        return "conflict with the remote"
+    return None
+
+
 def run_start(options: argparse.Namespace) -> int:
     settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
     bot = _require_bot_run(settings, options).name
+    with vaultlib.handoffs_lock(settings):
+        return _start(settings, bot, options.run_id)
+
+
+def _start(settings: vaultlib.HandoffSettings, bot: str, run_id: str) -> int:
     folder = set_up(settings)
-    run_id = options.run_id
-    offline = vaultlib.fetch_handoffs(settings)
-    problem = None if offline else _take_newer(settings)
-    if problem:
-        _note(f"could not take newer handoffs from the remote: {problem}")
+    lost = _lost_state(settings)
     runs = run_handoffs(folder, bot)
     if any(str(metadata.get("run_id")) == run_id for _path, metadata in runs):
         raise vaultlib.ToolError(
@@ -664,9 +649,7 @@ def run_start(options: argparse.Namespace) -> int:
         )
     run = read_run(settings, bot, run_id)
     commit = run.get("vault_commit") or _master_commit(settings.vault)
-    records: list[recall.Record] = []
-    if offline:
-        _note(f"could not reach the remote: {offline}")
+    if lost:
         # A start that worked before keeps its list.
         given = run.get("picked_up") or []
         records = [
@@ -674,6 +657,8 @@ def run_start(options: argparse.Namespace) -> int:
             if (name := _relative(settings, path)) in given
         ]
         records.sort(key=lambda record: (record.created or "", record.path))
+        if run.get("no_prior_state", lost) is None:
+            lost = None
     else:
         records = pick_up_runs(settings, bot, run_id)
         try:
@@ -683,20 +668,18 @@ def run_start(options: argparse.Namespace) -> int:
             )
         except vaultlib.ToolError as error:
             _note(str(error))
-    failed = bool(offline) and run.get("fetch_failed") is not False
     names = [record.path for record in records]
     write_run_record(settings, bot, run_id, {
-        "vault_commit": commit, "picked_up": names, "fetch_failed": failed,
+        "vault_commit": commit, "picked_up": names, "no_prior_state": lost,
     })
-    if failed:
-        print(NO_PRIOR_STATE)
+    if lost:
+        print(f"{NO_PRIOR_STATE}: {lost}")
     invalid = sum(1 for _path in (folder / "bots" / bot).glob("*.md")) - len(runs)
     print(recall.build_brief(
         f"bot {bot}", [("Handoffs that this run continues, oldest first", records)], invalid,
     ), end="")
-    print(json.dumps(
-        {"bot": bot, "run_id": run_id, "vault_commit": commit, "handoffs": names},
-        ensure_ascii=False,
+    print(vaultlib.json_text(
+        {"bot": bot, "run_id": run_id, "vault_commit": commit, "handoffs": names}
     ))
     return vaultlib.EXIT_OK
 
@@ -720,11 +703,13 @@ def run_end(options: argparse.Namespace) -> int:
     try:
         settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
         bot = _require_bot_run(settings, options)
-        path = write_run(settings, bot, options, read_run(settings, bot.name, options.run_id))
-        # The new handoff exists now. Before this point the old ones stay picked up.
-        closed = close_runs(settings, bot.name, options.run_id)
-        outcome = vaultlib.commit_and_push(
-            settings, [path, *closed], f"Add handoff {path.stem}")
+        with vaultlib.handoffs_lock(settings):
+            path = write_run(
+                settings, bot, options, read_run(settings, bot.name, options.run_id))
+            # The new handoff exists now. Before this point the old ones stay picked up.
+            closed = close_runs(settings, bot.name, options.run_id)
+            outcome = vaultlib.commit_and_push(
+                settings, [path, *closed], f"Add handoff {path.stem}")
     except vaultlib.ToolError as error:
         print(f"handoff: FAILED (exit {error.code}) {vaultlib.one_line(str(error))}")
         raise
@@ -738,15 +723,17 @@ def run_end(options: argparse.Namespace) -> int:
 
 def run_setup(_options: argparse.Namespace) -> int:
     settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-    folder = set_up(settings)
-    try:
-        outcome = vaultlib.commit_and_push(
-            settings, _keep_files(folder), "Create the handoffs branch"
-        )
-    except vaultlib.ToolError as error:
-        if error.code != vaultlib.EXIT_PUSH_FAILED:
-            raise
-        outcome = f"the push comes later: {error}"
+    vaultlib.require_enabled(settings)
+    with vaultlib.handoffs_lock(settings):
+        folder = set_up(settings)
+        try:
+            outcome = vaultlib.commit_and_push(
+                settings, vaultlib.keep_files(folder), "Create the handoffs branch"
+            )
+        except vaultlib.ToolError as error:
+            if error.code != vaultlib.EXIT_PUSH_FAILED:
+                raise
+            outcome = f"the push comes later: {error}"
     print(f"{vaultlib.to_posix(folder)} is ready on branch {settings.branch}; {outcome}")
     return vaultlib.EXIT_OK
 

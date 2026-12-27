@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -414,6 +417,148 @@ class PushGuardTests(TransportCase):
                 self.assertIn("remote-privacy", message)
                 self.assertEqual(self.state(), before)
 
+    def test_the_address_of_the_checkout_itself_is_checked(self) -> None:
+        git(self.vault, "config", "extensions.worktreeConfig", "true")
+        before = self.state()
+        self.note("projects/notes/a.md")
+        for key in ("remote.origin.pushurl", "remote.origin.url"):
+            with self.subTest(key=key):
+                git(self.handoffs, "config", "--worktree", key,
+                    PRIVATE_ADDRESS.replace("vault", "public"))
+                self.assertIn(
+                    "remote-privacy", self.assert_push_fails(5, "projects/notes/a.md"))
+                self.assertEqual(self.state(), before)
+                git(self.handoffs, "config", "--worktree", "--unset", key)
+        self.assertIn("pushed", self.push("projects/notes/a.md"))
+
+    def test_git_dir_of_another_repository_does_not_answer_the_check(self) -> None:
+        other = self.clone("second")
+        git(self.vault, "remote", "set-url", "origin", PRIVATE_ADDRESS.replace("vault", "public"))
+        self.environment["GIT_DIR"] = str(other / ".git")
+        self.assertIn("remote-privacy", self.assert_push_fails(
+            5, self.note("projects/notes/a.md")))
+
+    def test_a_secret_in_a_commit_that_is_not_pushed_is_found(self) -> None:
+        secret = "gh" + "p_" + "Ab3" * 12
+        git(self.handoffs, "add", self.note("projects/notes/leak.md", f"x\n{secret}\n"))
+        git(self.handoffs, "commit", "--quiet", "--message", "by hand")
+        self.note("projects/notes/leak.md", "clean now\n")
+        git(self.handoffs, "commit", "--quiet", "--all", "--message", "too late")
+        before = self.state()
+        message = self.assert_push_fails(4, self.note("projects/notes/a.md"))
+        self.assertIn("projects/notes/leak.md in a commit that is not pushed", message)
+        self.assertNotIn(secret, message)
+        self.assertEqual(self.state(), before)
+
+    def test_a_link_or_a_repository_in_the_index_is_refused(self) -> None:
+        def link() -> None:
+            (self.handoffs / "projects/notes/link.md").symlink_to(self.vault / "pyproject.toml")
+
+        def repository() -> None:
+            nested = self.handoffs / "projects/notes/link.md"
+            nested.mkdir()
+            git(nested, "init", "--quiet")
+            git(nested, "commit", "--quiet", "--allow-empty", "--message", "x")
+
+        self.note("projects/notes/a.md")
+        path = self.handoffs / "projects/notes/link.md"
+        for make in (link, repository):
+            for commit in (False, True):
+                with self.subTest(make=make.__name__, commit=commit):
+                    make()
+                    git(self.handoffs, "add", "projects/notes/link.md")
+                    if commit:
+                        git(self.handoffs, "commit", "--quiet", "--message", "by hand")
+                    before = self.state()
+                    self.assertIn("link.md", self.assert_push_fails(5, "projects/notes/a.md"))
+                    self.assertEqual(self.state(), before)
+                    git(self.handoffs, "reset", "--quiet", "--hard", "origin/handoffs")
+                    if path.is_dir():
+                        shutil.rmtree(path)
+
+    def test_a_hook_of_the_vault_does_not_stop_a_handoff(self) -> None:
+        for name in ("pre-commit", "commit-msg", "pre-rebase", "pre-push"):
+            write(self.vault, f".git/hooks/{name}", "#!/bin/sh\nexit 1\n").chmod(0o755)
+        other = self.second_computer()
+        self.push(self.note("projects/notes/b.md", vault=other), vault=other)
+        self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
+
+    def test_an_unsaved_edit_with_a_conflict_stays_in_the_stash(self) -> None:
+        self.push(self.note("projects/notes/shared.md", "first\n"))
+        self.push(self.note("projects/notes/free.md", "first\n"))
+        other = self.second_computer()
+        self.push(self.note("projects/notes/shared.md", "theirs\n", vault=other), vault=other)
+        self.note("projects/notes/shared.md", "my edit\n")
+        self.note("projects/notes/free.md", "my other edit\n")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
+        self.assertIn("projects/notes/shared.md", errors.getvalue())
+        self.assertIn("git stash", errors.getvalue())
+        folder = self.handoffs / "projects/notes"
+        self.assertEqual((folder / "shared.md").read_text(), "theirs\n")
+        self.assertEqual((folder / "free.md").read_text(), "my other edit\n")
+        self.assertEqual(git(self.handoffs, "show", "stash@{0}:projects/notes/shared.md"),
+                         "my edit")
+        self.assertEqual(git(self.handoffs, "status", "--porcelain"),
+                         "M projects/notes/free.md")
+        self.assertIn("pushed", self.push(self.note("projects/notes/c.md")))
+
+    def test_the_owner_can_pull_in_the_checkout(self) -> None:
+        self.assertEqual(
+            git(self.handoffs, "rev-parse", "--abbrev-ref", "handoffs@{upstream}"),
+            "origin/handoffs")
+
+    def test_a_rebase_that_did_not_finish_is_named(self) -> None:
+        self.push(self.note("projects/notes/a.md", "1\n"))
+        git(self.handoffs, "branch", "side")
+        self.push(self.note("projects/notes/a.md", "2\n"))
+        git(self.handoffs, "checkout", "--quiet", "side")
+        git(self.handoffs, "commit", "--quiet", "--allow-empty", "--message", "x")
+        git(self.handoffs, "checkout", "--quiet", "handoffs")
+        write(self.handoffs, "projects/notes/a.md", "3\n")
+        git(self.handoffs, "commit", "--quiet", "--all", "--message", "3")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git(self.handoffs, "rebase", "--onto", "side", "HEAD~1")
+        self.assertIn("rebase --abort", self.assert_push_fails(5, "projects/notes/a.md"))
+
+    def test_a_remote_that_hangs_is_given_up(self) -> None:
+        self.environment["GIT_SSH_COMMAND"] = "sleep 30 #"
+        with mock.patch.object(vaultlib, "NETWORK_SECONDS", 0.3):
+            started = time.monotonic()
+            message = self.assert_push_fails(6, self.note("projects/notes/a.md"))
+        self.assertIn("no answer after 0.3 seconds", message)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_one_command_at_a_time_changes_the_handoffs(self) -> None:
+        settings = vaultlib.handoff_settings(self.vault)
+        with vaultlib.handoffs_lock(settings):
+            with mock.patch.object(vaultlib, "LOCK_SECONDS", 0.3):
+                with self.assertRaisesRegex(vaultlib.ToolError, "another handoff command"):
+                    with vaultlib.handoffs_lock(settings):
+                        self.fail("two commands have the lock")
+        with vaultlib.handoffs_lock(settings):
+            pass
+
+    def test_commands_that_start_together_all_succeed(self) -> None:
+        state = write(self.root, "state.json", json.dumps({
+            "summary": "x", "processed": [], "pending": [], "failures": [], "carry_over": [],
+            "ignored": []}))
+        processes = [
+            subprocess.Popen(
+                [sys.executable, str(TOOL), "handoff", "end-run", "--bot", "demo-bot",
+                 "--run-id", f"r{number}", "--state", str(state)],
+                cwd=self.vault, env=self.environment, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+            )
+            for number in range(6)
+        ]
+        for process in processes:
+            output, _errors = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, output)
+        self.assertEqual(
+            sum(name.startswith("bots/demo-bot/") for name in self.remote_files()), 6)
+
     def test_a_secret_stops_the_commit(self) -> None:
         secret = "gh" + "p_" + "Ab3" * 12
         before = self.state()
@@ -516,7 +661,7 @@ class RunLifecycleTests(TransportCase):
         for path in document["handoffs"]:
             self.assertTrue(path.startswith(f"Handoffs/bots/{bot}/"), path)
             self.assertIn(path, "\n".join(result.stdout.splitlines()[:-1]))
-        return [path.rpartition(f"-{bot}-")[2].removesuffix(".md")
+        return [path.rpartition("-")[2].removesuffix(".md")
                 for path in document["handoffs"]]
 
     def end(
@@ -535,7 +680,7 @@ class RunLifecycleTests(TransportCase):
 
     def record(self, run_id: str, vault: Path | None = None, bot: str = "demo-bot") -> tuple[dict, str]:
         folder = (vault or self.vault) / "Handoffs" / "bots" / bot
-        (path,) = folder.glob(f"*-{bot}-{run_id}.md")
+        (path,) = folder.glob(f"*-{run_id}.md")
         metadata, body, _problem = vaultlib.load_frontmatter(path)
         return metadata, body
 
@@ -633,6 +778,54 @@ class RunLifecycleTests(TransportCase):
         self.assertEqual(self.record("r1"), self.record("r1", other))
         self.assertEqual(self.status("r1"), ("closed", "r3"))
         self.assert_pushed()
+
+    def test_the_remote_wins_for_a_bot_with_a_chinese_name(self) -> None:
+        for vault in (self.vault, self.clone("second")):
+            config = vault / "pyproject.toml"
+            config.write_text(config.read_text().replace("bots.demo-bot]", 'bots."園藝"]'))
+        other = self.root / "second"
+        self.start("r1", bot="園藝")
+        self.end("r1", bot="園藝")
+        self.start("r2", bot="園藝")
+        time.sleep(1.1)
+        self.go_offline()
+        self.end("r2", bot="園藝", code=6)
+        self.go_offline(False)
+        time.sleep(1.1)
+        self.assertEqual(self.start("r3", bot="園藝", vault=other), ["r1"])
+        self.end("r3", bot="園藝", vault=other)
+        self.assertEqual(self.start("r4", bot="園藝"), ["r2", "r3"])
+        self.assertEqual(self.record("r1", bot="園藝"), self.record("r1", other, bot="園藝"))
+
+    def test_a_conflict_in_a_session_handoff_is_no_prior_state(self) -> None:
+        self.start("r1")
+        self.end("r1")
+        other = self.clone("second")
+        self.start("r2", vault=other)
+        self.end("r2", vault=other)
+        for vault, text in ((other, "theirs\n"), (self.vault, "ours\n")):
+            folder = vault / "Handoffs"
+            write(folder, "projects/notes/s.md", text)
+            git(folder, "add", "projects/notes/s.md")
+            git(folder, "commit", "--quiet", "--message", "by hand")
+        git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
+        head = git(self.handoffs, "rev-parse", "HEAD")
+        self.assertEqual(self.start("r3"), [])
+        self.assertIn("no prior state: conflict with the remote", self.output)
+        self.assertIn("pull --rebase", self.errors)
+        self.assertEqual(git(self.handoffs, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.handoffs, "status", "--porcelain"), "")
+        self.assertIn("FAILED (exit 6)", self.end("r3", code=6))
+        self.assertIn("no prior state: conflict with the remote", self.record("r3")[1])
+
+    def test_a_vault_without_auto_push_needs_no_remote(self) -> None:
+        config = self.vault / "pyproject.toml"
+        config.write_text(config.read_text().replace("auto_push = true", "auto_push = false"))
+        self.go_offline()
+        self.start("r1")
+        self.end("r1")
+        self.assertEqual(self.start("r2"), ["r1"])
+        self.assertNotIn("no prior state", self.output)
 
     def test_a_start_that_is_offline_later_keeps_its_list(self) -> None:
         self.start("r1")

@@ -8,7 +8,7 @@
     "name": {
       "description": "A name that is also a folder or a part of a file name.",
       "type": "string",
-      "pattern": "^(?!\\.{1,2}$)[^/\\\\:*?\"<>|\\u0000-\\u001f]+$"
+      "pattern": "^(?!\\s)(?!.*[\\s.]$)(?!([cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM]\\d|[lL][pP][tT]\\d)(\\.|$))[^/\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+$"
     },
     "moment": {
       "description": "An ISO 8601 time in UTC.",

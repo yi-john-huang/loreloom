@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import doctor_vault, validate_vault
+from scripts import doctor_vault, validate_vault, vaultlib
 
 
 class DoctorVaultTests(unittest.TestCase):
@@ -225,6 +225,10 @@ class DoctorVaultTests(unittest.TestCase):
         self.write("pyproject.toml",
                    '[tool.loreloom.handoffs]\nprivate_remote = "yi-john-huang/loreloom"\n')
         self.assertEqual(status(framework), "FAIL")
+
+    def test_the_doctor_and_the_transport_ignore_the_same_git_variables(self) -> None:
+        self.assertEqual(
+            doctor_vault.GIT_LOCATION_VARIABLES, vaultlib._GIT_LOCATION_VARIABLES)
 
     def test_malformed_or_unsafe_obsidian_settings_fail(self) -> None:
         self.write(".obsidian/app.json", "not-json")

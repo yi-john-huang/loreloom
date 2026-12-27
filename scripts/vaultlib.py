@@ -7,7 +7,9 @@ tokens, and rendering paths. It uses only the standard library and PyYAML.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import json
 import math
 import os
 import re
@@ -18,7 +20,7 @@ import tomllib
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any, Iterable, Mapping, NamedTuple
+from typing import IO, Any, Iterable, Iterator, Mapping, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 try:
@@ -83,6 +85,18 @@ def one_line(value: str | None) -> str:
     return " ".join(text.split()) or "-"
 
 
+def json_text(document: Any, indent: int | None = None) -> str:
+    """Render JSON with readable CJK text, but escape what a terminal may obey.
+
+    The result is also a YAML value. YAML refuses control characters without an escape.
+    """
+    text = json.dumps(document, ensure_ascii=False, indent=indent)
+    return "".join(
+        char if char.isprintable() or char == "\n" else json.dumps(char)[1:-1]
+        for char in text
+    )
+
+
 def first_line(error: Exception) -> str:
     return (str(error).splitlines() or ["unknown error"])[0]
 
@@ -90,18 +104,29 @@ SECRET_CATEGORIES = ("api-key", "private-key", "jwt", "national-id", "card-numbe
 PERSONAL_CATEGORIES = ("email", "phone")
 MASK = "[已遮罩]"
 
+# The end of a label and the start of its value. A variable, a function call, a
+# placeholder, a link, and the path of a file are not a value.
+_ASSIGNED = (
+    r"[\"'`*]*[ \t]*[:=]>?[ \t\"'`*]*"
+    r"(?![$<{\[]|https?://|(?:Wiki|Sources|Handoffs|Assets|Inbox)/|[A-Za-z_][\w.]*\("
+    r"|(?:[\w.-]+/)+[\w.-]+\.[a-z]{1,5}(?![\w/]))(?=[^\s\"'`]{16})"
+)
 _SCREEN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("api-key", re.compile(
         r"(?<![A-Za-z0-9])(?:sk-[\w-]{16}|gh[pousr]_[A-Za-z0-9]{16}|github_pat_\w{16}"
-        r"|AKIA[A-Z0-9]{12}|xox[abprs]-[\w-]{10})", re.ASCII)),
+        r"|A[KS]IA[A-Z0-9]{12}|xox[abprs]-[\w-]{10}|AIza[\w-]{30}|glpat-[\w-]{16}"
+        r"|[rs]k_(?:live|test)_[A-Za-z0-9]{16}|(?:npm|hf)_[A-Za-z0-9]{30})", re.ASCII)),
     # An assignment such as `API_KEY=...`, `"token": "..."`, or `**Password:** ...`.
-    # A variable, a function call, a placeholder, and a vault path are not a value.
     ("api-key", re.compile(
-        r"(?:(?<![a-z])key|(?-i:[a-z]Key)|(?:api|access|secret)key|token|secret|password|密碼|金鑰)[\"'`*]*[ \t]*[:=]>?"
-        r"[ \t\"'`*]*(?![$<{\[]|(?:Wiki|Sources|Handoffs|Assets|Inbox)/|[A-Za-z_][\w.]*\()"
-        r"[^\s\"'`]{16}", re.IGNORECASE)),
+        r"(?:(?<![a-z])key|(?-i:[a-z]Key)|(?:api|access|secret)key|token|金鑰)"
+        + _ASSIGNED + r"(?![a-z]+(?:[._][a-z]+)+(?:[\s\"'`,;:)\]}]|\.?$))[!-~]{16}",
+        re.IGNORECASE)),
+    ("api-key", re.compile(
+        r"(?:secret|password|密碼)" + _ASSIGNED + r"[!-~]{16}", re.IGNORECASE)),
     ("api-key", re.compile(r"\bbearer[ \t]+[\w.~+/-]{16}", re.IGNORECASE | re.ASCII)),
     ("api-key", re.compile(r"://[^\s/:@]{0,200}:[^\s/@]{1,200}@")),
+    # A token can stand alone in front of the host. A user name is shorter.
+    ("api-key", re.compile(r"https?://[^\s/:@]{12,200}@", re.IGNORECASE)),
     ("private-key", re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY")),
     ("jwt", re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8}", re.ASCII)),
     ("national-id", re.compile(r"(?<![A-Za-z0-9])[A-Z][1289]\d{8}(?![A-Za-z0-9])", re.ASCII)),
@@ -111,8 +136,10 @@ _SCREEN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"(?<![\w.%+-])(?!git@[\w.-]+[:/])[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2}", re.ASCII)),
     ("phone", re.compile(
         r"(?<![A-Za-z0-9])09\d{2}[ -]?\d{3}[ -]?\d{3}(?![A-Za-z0-9])", re.ASCII)),
+    # A line that a diff adds can start with +2026-12-27 or with a time stamp.
     ("phone", re.compile(
-        r"(?<![A-Za-z0-9])\+[1-9](?:[ ().-]{0,2}\d){7,14}(?![A-Za-z0-9])", re.ASCII)),
+        r"(?<![A-Za-z0-9])\+(?!20\d\d-?\d\d-?\d\d(?!\d))"
+        r"(?:1(?:[ ().-]{0,2}\d){10}|[2-9](?:[ ().-]{0,2}\d){7,14})(?![A-Za-z0-9])", re.ASCII)),
 )
 # The groups that cards use, or one run of digits. A run that starts with a year,
 # such as a time stamp, is not a card. Neither is the number of a post in a link.
@@ -288,7 +315,10 @@ def resolve_vault(
 
 HANDOFF_TABLE = "[tool.loreloom.handoffs]"
 # A project, a bot, and a run are also a folder or a part of a file name.
-_NAME_RE = re.compile(r'(?!\.{1,2}\Z)[^/\\:*?"<>|\x00-\x1f]+')
+# Windows drops a space or a dot at the end, and it reserves some names for devices.
+_NAME_RE = re.compile(
+    r"(?!\s)(?!.*[\s.]\Z)(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|\Z))"
+    r'[^/\\:*?"<>|\x00-\x1f\x7f-\x9f]+', re.IGNORECASE)
 _BRANCH_RE = re.compile(r"(?!-)[\w./-]+", re.ASCII)
 # A hook or another worktree can leave these set. Git would then use the wrong
 # repository.
@@ -370,7 +400,9 @@ def handoff_settings(vault: Path) -> HandoffSettings:
     return HandoffSettings(vault, bots=tuple(entries), **values)
 
 
-def run_git(folder: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+def run_git(
+    folder: Path, *arguments: str, seconds: float | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run git in a folder. It never asks a question, and it never raises."""
     environment = {
         name: value for name, value in os.environ.items()
@@ -380,7 +412,11 @@ def run_git(folder: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True,
-            encoding="utf-8", errors="replace", env=environment,
+            encoding="utf-8", errors="replace", env=environment, timeout=seconds,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            command, 124, "", f"fatal: no answer after {seconds:g} seconds"
         )
     except OSError as error:
         return subprocess.CompletedProcess(command, 127, "", error.__class__.__name__)
@@ -454,6 +490,10 @@ def require_bot(settings: HandoffSettings, name: str) -> BotSettings:
 
 HANDOFFS_FOLDER = "Handoffs"
 HANDOFF_ROOTS = ("projects", "bots")
+# A remote that hangs must not stop a bot for ever.
+NETWORK_SECONDS = 60
+# The hooks of the vault check master, so they do not run for the handoffs branch.
+NO_HOOKS = ("-c", f"core.hooksPath={os.devnull}")
 
 
 def git_message(result: subprocess.CompletedProcess[str]) -> str:
@@ -462,12 +502,19 @@ def git_message(result: subprocess.CompletedProcess[str]) -> str:
     # Advice for the reader often follows the error.
     errors = [line for line in lines if line.startswith(("fatal:", "error:"))]
     text = (errors or lines or [f"git exit status {result.returncode}"])[-1].rstrip(".")
-    return re.sub(r"://[^\s/@]*@", "://", text)
+    # A password can hold an @, and a query can hold a token.
+    text = re.sub(r"://[^\s'\"]*@", "://", text)
+    return one_line(re.sub(r"(://[^\s'\"?#]*)[?#][^\s'\"]*", r"\1", text))
 
 
 def _common_git_folder(folder: Path) -> Path | None:
     shown = run_git(folder, "rev-parse", "--git-common-dir").stdout.strip()
     return (folder / shown).resolve() if shown else None
+
+
+def git_path(folder: Path, name: str) -> Path | None:
+    shown = run_git(folder, "rev-parse", "--git-path", name).stdout.strip()
+    return folder / shown if shown else None
 
 
 def checkout_problem(settings: HandoffSettings) -> str | None:
@@ -482,6 +529,11 @@ def checkout_problem(settings: HandoffSettings) -> str | None:
         return "it belongs to another repository"
     branch = run_git(folder, "symbolic-ref", "--short", "HEAD").stdout.strip()
     if branch != settings.branch:
+        state = git_path(folder, "rebase-merge")
+        if not branch and state is not None and state.exists():
+            return (
+                "a rebase in it did not finish; run `git rebase --abort` in that folder"
+            )
         return f'it is on {branch or "no branch"}, not on "{settings.branch}"'
     return None
 
@@ -492,6 +544,48 @@ def require_checkout(settings: HandoffSettings) -> Path:
     if problem:
         raise ToolError(f"cannot use {to_posix(folder)}: {problem}")
     return folder
+
+
+LOCK_SECONDS = 180
+
+
+def _lock(stream: IO[str]) -> None:
+    """Lock an open file, or raise OSError. The lock ends with the process."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextlib.contextmanager
+def handoffs_lock(settings: HandoffSettings) -> Iterator[None]:
+    """Let one command at a time change the handoffs on this computer.
+
+    Two sessions share the checkout. One could stop the rebase of the other, or both
+    could change the same file.
+    """
+    common = _common_git_folder(settings.vault)
+    if common is None:
+        yield  # The command itself names this problem.
+        return
+    with open(common / "loreloom-handoffs.lock", "a", encoding="utf-8") as stream:
+        end = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                _lock(stream)
+                break
+            except OSError:
+                if time.monotonic() > end:
+                    raise ToolError(
+                        "another handoff command still runs in this vault; try again later"
+                    ) from None
+                time.sleep(LOCK_WAIT)
+        yield  # Closing the file ends the lock.
 
 
 def has_origin(folder: Path) -> bool:
@@ -506,14 +600,17 @@ def fetch_handoffs(settings: HandoffSettings) -> str | None:
     vault, branch = settings.vault, settings.branch
     if not has_origin(vault):
         return None
-    listed = run_git(vault, "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+    listed = run_git(
+        vault, "ls-remote", "--heads", "origin", f"refs/heads/{branch}",
+        seconds=NETWORK_SECONDS,
+    )
     if listed.returncode:
         return git_message(listed)
     if not listed.stdout.strip():
         return None
     fetched = run_git(
         vault, "fetch", "--quiet", "origin",
-        f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+        f"+refs/heads/{branch}:refs/remotes/origin/{branch}", seconds=NETWORK_SECONDS,
     )
     return git_message(fetched) if fetched.returncode else None
 
@@ -545,6 +642,31 @@ def _names(result: subprocess.CompletedProcess[str]) -> list[str]:
     if result.returncode:
         return []
     return [name.strip("\n") for name in result.stdout.split("\0") if name.strip("\n")]
+
+
+class Change(NamedTuple):
+    """One file that a commit or the index adds, changes, or deletes."""
+
+    name: str
+    mode: str
+    blob: str
+
+
+def _changes(folder: Path, *arguments: str) -> list[Change] | None:
+    """Read the output of `git diff` or `git log`, or return None when git fails."""
+    result = run_git(
+        folder, "-c", "log.showRoot=true", *arguments, "--raw", "-z", "--no-abbrev",
+        "--no-renames", "--ignore-submodules=none",
+    )
+    if result.returncode:
+        return None
+    parts = [part.strip("\n") for part in result.stdout.split("\0")]
+    parts = [part for part in parts if part]
+    changes = []
+    for facts, name in zip(parts[::2], parts[1::2], strict=True):
+        _old_mode, mode, _old_blob, blob, _status = facts.lstrip(":").split(" ")
+        changes.append(Change(name, mode, blob))
+    return changes
 
 
 def _unpushed_range(settings: HandoffSettings, folder: Path) -> str | None:
@@ -579,26 +701,34 @@ def _check_push(settings: HandoffSettings, folder: Path, paths: Iterable[Path]) 
         if name is None:
             raise refuse(f"{to_posix(path)} is not a file under projects/ or bots/")
         names.append(name)
-    staged = _names(run_git(folder, "diff", "--cached", "--no-renames", "--name-only", "-z"))
+    staged = _changes(folder, "diff", "--cached")
     unpushed = _unpushed_range(settings, folder)
-    committed = _names(run_git(
-        folder, "log", "-m", "--no-renames", "--format=", "--name-only", "-z", unpushed
-    )) if unpushed else []
-    for name in staged + committed:
-        if not _in_scope(name):
+    committed = _changes(folder, "log", "-m", "--format=", unpushed) if unpushed else []
+    if staged is None or committed is None:
+        raise refuse(f"git cannot list the changes in {to_posix(folder)}")
+    texts = {}
+    for change in staged + committed:
+        if not _in_scope(change.name):
             raise refuse(
                 f"the branch {settings.branch} holds a change outside projects/ and "
-                f"bots/: {name}"
+                f"bots/: {change.name}"
             )
-    texts = {name: run_git(folder, "show", f":{name}").stdout for name in staged}
+        if change.mode == "000000":
+            continue  # The file is deleted.
+        if change.mode not in ("100644", "100755"):
+            raise refuse(f"{change.name} is a link or a repository, not a file")
+        place = change.name
+        if change in committed:
+            place += " in a commit that is not pushed"
+        texts[place, change.blob] = run_git(folder, "cat-file", "blob", change.blob).stdout
     for name in names:
-        texts[name] = (folder / name).read_text(encoding="utf-8", errors="replace")
-    for name, text in texts.items():
-        require_clean(text, name, _allowed_patterns(text))
+        texts[name, ""] = (folder / name).read_text(encoding="utf-8", errors="replace")
+    for (place, _blob), text in texts.items():
+        require_clean(text, place, _allowed_patterns(text))
     doctor = importlib.import_module(
         f"{__package__}.doctor_vault" if __package__ else "doctor_vault"
     )
-    privacy = doctor._origin_check(settings.vault)
+    privacy = doctor._origin_check(settings.vault, folder)
     if privacy.status != "PASS":
         raise refuse(
             f"the {privacy.name} check does not pass: {privacy.detail}. "
@@ -619,6 +749,59 @@ def _change_git(folder: Path, *arguments: str) -> None:
     raise ToolError(f"the handoff is not committed: {git_message(result)}", EXIT_PUSH_FAILED)
 
 
+def keep_files(folder: Path) -> list[Path]:
+    """Return the empty files that keep projects/ and bots/ in the branch."""
+    paths = [folder / name / ".keep" for name in HANDOFF_ROOTS]
+    return [path for path in paths if path.is_file()]
+
+
+def _rebase(folder: Path, *arguments: str) -> str | None:
+    result = run_git(
+        folder, *NO_HOOKS, "-c", "rebase.autoStash=true", "-c", "commit.gpgSign=false",
+        "rebase", "--quiet", *arguments,
+    )
+    if result.returncode:
+        run_git(folder, "rebase", "--abort")
+        return git_message(result)
+    # Git reports success when only the unsaved edits of the owner have a conflict.
+    # It keeps them in the stash. Without a reset, no later command could commit.
+    unmerged = sorted(set(_names(run_git(
+        folder, "diff", "--name-only", "--diff-filter=U", "-z"))))
+    if unmerged:
+        run_git(folder, "checkout", "--quiet", "HEAD", "--", *unmerged)
+        run_git(folder, "reset", "--quiet")
+        print(
+            f"note: an unsaved edit of {one_line(', '.join(unmerged))} has a conflict with "
+            "a newer handoff. The newer one is in the file, and the edit is in `git stash`.",
+            file=sys.stderr,
+        )
+    return None
+
+
+def take_newer(settings: HandoffSettings) -> str | None:
+    """Put the fetched commits below the local ones. Return the reason when it fails."""
+    folder = settings.vault / HANDOFFS_FOLDER
+    remote = f"refs/remotes/origin/{settings.branch}"
+    if run_git(folder, "rev-parse", "--verify", "--quiet", remote).returncode:
+        return None
+    for path in keep_files(folder):
+        name = path.relative_to(folder).as_posix()
+        if run_git(folder, "ls-files", "--error-unmatch", name).returncode:
+            path.unlink()  # Git refuses to write over a file that it does not know.
+    if run_git(folder, "rev-parse", "--verify", "--quiet", "HEAD").returncode:
+        result = run_git(folder, *NO_HOOKS, "merge", "--quiet", "--ff-only", remote)
+        return git_message(result) if result.returncode else None
+    problem = _rebase(folder, remote)
+    if problem:
+        # Two computers can pick up the same run handoff. The status on the remote
+        # wins, so that one bot does not stop until the owner repairs the branch.
+        # During a rebase, "ours" is the remote side.
+        changed = _changes(folder, "log", "-m", "--format=", f"{remote}..HEAD")
+        if changed and all(change.name.startswith("bots/") for change in changed):
+            problem = _rebase(folder, "--strategy-option=ours", remote)
+    return problem
+
+
 def _push(settings: HandoffSettings, folder: Path) -> str:
     """Push the unpushed commits. Put them on top of newer ones when needed."""
     branch = settings.branch
@@ -634,10 +817,10 @@ def _push(settings: HandoffSettings, folder: Path) -> str:
     if not unpushed or run_git(folder, "rev-list", "--count", unpushed).stdout.strip() == "0":
         return "nothing to push"
     for attempt in range(1, PUSH_TRIES + 1):
-        # The hooks of the vault check master, so they do not run for this branch.
+        # The upstream lets the owner run `git pull` in the checkout.
         result = run_git(
-            folder, "push", "--quiet", "--no-verify", "--no-follow-tags", "origin",
-            f"refs/heads/{branch}:refs/heads/{branch}",
+            folder, *NO_HOOKS, "push", "--quiet", "--set-upstream", "--no-follow-tags",
+            "origin", f"refs/heads/{branch}:refs/heads/{branch}", seconds=NETWORK_SECONDS,
         )
         if not result.returncode:
             return f"pushed to {branch}"
@@ -647,13 +830,9 @@ def _push(settings: HandoffSettings, folder: Path) -> str:
         problem = fetch_handoffs(settings)
         if problem:
             raise failed(problem)
-        rebase = run_git(
-            folder, "-c", "rebase.autoStash=true", "-c", "commit.gpgSign=false",
-            "rebase", "--quiet", f"refs/remotes/origin/{branch}",
-        )
-        if rebase.returncode:
-            run_git(folder, "rebase", "--abort")
-            raise failed(f"a conflict with a newer handoff on the remote; {git_message(rebase)}")
+        problem = take_newer(settings)
+        if problem:
+            raise failed(f"a conflict with a newer handoff on the remote; {problem}")
     raise failed(git_message(result))
 
 
@@ -671,7 +850,7 @@ def commit_and_push(settings: HandoffSettings, paths: Iterable[Path], message: s
     if names:
         _change_git(folder, "add", "--force", "--", *names)
     if run_git(folder, "diff", "--cached", "--quiet").returncode:
-        _change_git(folder, "commit", "--quiet", "--no-gpg-sign", "--message", message)
+        _change_git(folder, *NO_HOOKS, "commit", "--quiet", "--no-gpg-sign", "--message", message)
     return _push(settings, folder)
 
 

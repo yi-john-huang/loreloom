@@ -21,7 +21,7 @@ uv run --locked python scripts/loreloom.py handoff start-run --bot my-bot --run-
 
 The command fetches the handoffs, marks the open ones of this bot as `picked-up`, and lists them, oldest first. The last line is JSON: `handoffs` holds the paths. You can repeat the command with the same run ID.
 
-If the command fails, or prints `no prior state: fetch failed`, do the routine without earlier state. Do not stop the run.
+If the command fails, or prints a line that starts with `no prior state`, do the routine without earlier state. Do not stop the run.
 
 ## 2. Work
 

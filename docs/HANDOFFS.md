@@ -86,6 +86,8 @@ Each command below starts with `uv run --locked python scripts/loreloom.py`.
 | 5 | Not pushed: the remote is not the declared private repository, or the branch holds another change |
 | 6 | Not pushed: the remote gave no answer or has a conflict. The commit stays on this computer, and the next command pushes it |
 
+One command at a time changes the handoffs on a computer. A second one waits for up to 3 minutes. With `auto_push = false`, the commands use only the handoffs on this computer, and you move the branch yourself.
+
 When two computers pick up the same run handoff, the status on the remote wins.
 
 ## Secrets and personal data
@@ -96,5 +98,7 @@ The tool screens the whole handoff before it writes the file, and again before i
 |---|---|
 | `api-key`, `private-key`, `jwt`, `national-id`, `card-number` | Never |
 | `email`, `phone` | With `--allow-pattern email` or `--allow-pattern phone`; the handoff records it in `allowed_patterns` |
+
+The screen also reads the commits that are not pushed yet. When a commit that you made by hand holds a secret, undo it with `git -C Handoffs reset --soft origin/handoffs`, remove the value, and run the command again.
 
 The screen does not catch every secret. It knows common shapes only. Do not put a secret or personal data in a handoff.

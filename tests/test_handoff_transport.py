@@ -133,6 +133,17 @@ class TransportCase(unittest.TestCase):
         self.assertEqual(git(vault, "status", "--porcelain"), "")
         self.assertEqual(git(vault, "ls-files", "Handoffs"), "")
 
+    def session_writer(self) -> tuple[Path, Path]:
+        """Make a listed repository and a session draft."""
+        app = self.root / "notes"
+        write(app, "a.txt", "a\n")
+        for command in (("init", "--quiet"), ("add", "."), ("commit", "--quiet", "-m", "a")):
+            git(app, *command)
+        return app, write(self.root, "draft.md", "".join(
+            f"## {name}\n\nText.\n\n" for name in (
+                "Goal", "Verified state", "Unverified state", "Next step", "Decisions",
+                "Failed attempts", "Questions for the owner")))
+
     @staticmethod
     def snapshot(folder: Path) -> dict[str, tuple[int, bytes]]:
         return {
@@ -503,6 +514,135 @@ class PushGuardTests(TransportCase):
         self.assertEqual(git(self.handoffs, "status", "--porcelain"),
                          "M projects/notes/free.md")
         self.assertIn("pushed", self.push(self.note("projects/notes/c.md")))
+
+    def merge_by_hand(self, path: str, text: str) -> None:
+        """Commit a merge that adds a file which no parent has."""
+        git(self.handoffs, "checkout", "--quiet", "-b", "side")
+        git(self.handoffs, "commit", "--quiet", "--allow-empty", "--message", "side")
+        git(self.handoffs, "checkout", "--quiet", "handoffs")
+        git(self.handoffs, "merge", "--quiet", "--no-commit", "--no-ff", "side")
+        git(self.handoffs, "add", self.note(path, text))
+        git(self.handoffs, "commit", "--quiet", "--message", "merge")
+        git(self.handoffs, "branch", "--quiet", "-D", "side")
+
+    def test_no_git_setting_hides_a_merge_from_the_check(self) -> None:
+        secret = "gh" + "p_" + "Ab3" * 12
+        start = git(self.handoffs, "rev-parse", "HEAD")
+        for code, path, text in (
+            (4, "projects/notes/leak.md", f"{secret}\n"), (5, "outside.txt", "x\n"),
+        ):
+            self.merge_by_hand(path, text)
+            for value in ("off", "combined", "dense-combined", "first-parent", "remerge"):
+                with self.subTest(path=path, value=value):
+                    git(self.handoffs, "config", "log.diffMerges", value)
+                    before = self.state()
+                    self.assertIn(path, self.assert_push_fails(
+                        code, self.note("projects/notes/a.md")))
+                    self.assertEqual(self.state(), before)
+            git(self.handoffs, "reset", "--quiet", "--hard", start)
+
+    def test_a_shown_signature_does_not_stop_the_check(self) -> None:
+        program = write(self.root / "bin", "test-gpg", (
+            "#!/bin/sh\ncase \"$*\" in *--verify*) echo 'signature is good' >&2; exit 0;; esac\n"
+            "cat >/dev/null\nprintf '\\n[GNUPG:] SIG_CREATED \\n' >&2\n"
+            "printf -- '-----BEGIN PGP SIGNATURE-----\\nx\\n-----END PGP SIGNATURE-----\\n'\n"))
+        program.chmod(0o755)
+        git(self.handoffs, "config", "gpg.program", str(program))
+        git(self.handoffs, "config", "log.showSignature", "true")
+        git(self.handoffs, "add", self.note("projects/notes/signed.md"))
+        git(self.handoffs, "commit", "--quiet", "-S", "--message", "signed")
+        self.assertIn("signature is good", git(self.handoffs, "log", "-1"))
+        self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
+
+    def test_an_answer_of_git_that_is_not_understood_is_a_refusal(self) -> None:
+        for answer in (":100644 100644 a b", "text", "::1 2 3 4 5 6 MM\0name\0", ":1 2 3 4 M\0"):
+            with self.subTest(answer=answer):
+                result = subprocess.CompletedProcess([], 0, answer, "")
+                with mock.patch.object(vaultlib, "run_git", return_value=result):
+                    self.assertIsNone(vaultlib._changes(self.handoffs, "log"))
+
+    def test_a_line_break_in_a_name_is_kept(self) -> None:
+        names = ["\n", "\nprojects/notes/a.md", "projects/notes/a.md\n"]
+        for name in names:
+            write(self.handoffs, name, "x\n")
+        git(self.handoffs, "add", "--all")
+        self.assertEqual(
+            sorted(change.name for change in vaultlib._changes(
+                self.handoffs, "diff", "--cached")), sorted(names))
+        git(self.handoffs, "commit", "--quiet", "--message", "by hand")
+        self.assertEqual(
+            sorted(change.name for change in vaultlib._changes(
+                self.handoffs, "log", "-m", "--format=", "HEAD~1..HEAD")), sorted(names))
+        self.assert_push_fails(5, self.note("projects/notes/b.md"))
+
+    def test_an_unsaved_edit_of_a_deleted_handoff_stays_in_the_stash(self) -> None:
+        names = [f"projects/notes/{name}" for name in ("gone.md", "shared.md", "s*.md")]
+        free = "projects/notes/same.md"  # The pattern s*.md also finds this one.
+        for name in [*names, free]:
+            self.push(self.note(name, "first\n"))
+        other = self.second_computer()
+        git(other / "Handoffs", "rm", "--quiet", names[0])
+        for name in names[1:]:
+            self.note(name, "theirs\n", vault=other)
+        git(other / "Handoffs", "commit", "--quiet", "--all", "--message", "by hand")
+        git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
+        for name in [*names, free]:
+            self.note(name, "my edit\n")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
+        self.assertIn("git stash", errors.getvalue())
+        self.assertFalse((self.handoffs / names[0]).exists())
+        for name in names[1:]:
+            self.assertEqual((self.handoffs / name).read_text(), "theirs\n")
+        for name in names:
+            self.assertEqual(git(self.handoffs, "show", f"stash@{{0}}:{name}"), "my edit")
+        self.assertEqual((self.handoffs / free).read_text(), "my edit\n")
+        self.assertEqual(git(self.handoffs, "status", "--porcelain"), f"M {free}")
+
+    def test_a_failed_repair_after_a_rebase_is_reported(self) -> None:
+        self.push(self.note("projects/notes/shared.md", "first\n"))
+        other = self.second_computer()
+        self.push(self.note("projects/notes/shared.md", "theirs\n", vault=other), vault=other)
+        self.note("projects/notes/shared.md", "my edit\n")
+        real = vaultlib.run_git
+
+        def broken(folder: Path, *arguments: str, **options: float):
+            if "checkout" in arguments:
+                return subprocess.CompletedProcess([], 1, "", "error: disk is full")
+            return real(folder, *arguments, **options)
+
+        with mock.patch.object(vaultlib, "run_git", broken):
+            message = self.assert_push_fails(6, self.note("projects/notes/a.md"))
+        self.assertIn("disk is full", message)
+
+    def test_a_new_session_waits_for_a_rebase_of_another_command(self) -> None:
+        app, draft = self.session_writer()
+        self.environment["LORELOOM_VAULT"] = str(self.vault)
+        settings = vaultlib.handoff_settings(self.vault)
+        state = Path(git(self.handoffs, "rev-parse", "--absolute-git-dir")) / "rebase-merge"
+        with vaultlib.handoffs_lock(settings):
+            git(self.handoffs, "checkout", "--quiet", "--detach")
+            state.mkdir()
+            process = subprocess.Popen(
+                [sys.executable, str(TOOL), "handoff", "write", "session", "--title", "Wait",
+                 "--agent", "codex", "--from", str(draft)],
+                cwd=app, env=self.environment, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+            )
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=2)
+            state.rmdir()
+            git(self.handoffs, "checkout", "--quiet", "handoffs")
+        output, _errors = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, output)
+
+    def test_a_lock_that_cannot_be_opened_is_named(self) -> None:
+        (self.vault / ".git" / "loreloom-handoffs.lock").unlink()
+        (self.vault / ".git" / "loreloom-handoffs.lock").mkdir()
+        with self.assertRaisesRegex(vaultlib.ToolError, "cannot lock"):
+            with vaultlib.handoffs_lock(vaultlib.handoff_settings(self.vault)):
+                self.fail("there is no lock")
 
     def test_the_owner_can_pull_in_the_checkout(self) -> None:
         self.assertEqual(
@@ -959,15 +1099,8 @@ class RunLifecycleTests(TransportCase):
         self.assertFalse((self.vault / ".loreloom").exists())
 
     def test_a_session_pickup_sees_a_newer_status_first(self) -> None:
-        app = self.root / "notes"
-        write(app, "a.txt", "a\n")
-        for command in (("init", "--quiet"), ("add", "."), ("commit", "--quiet", "-m", "a")):
-            git(app, *command)
+        app, draft = self.session_writer()
         self.assert_exit(self.tool("setup"), 0)
-        draft = write(self.root, "draft.md", "".join(
-            f"## {name}\n\nText.\n\n" for name in (
-                "Goal", "Verified state", "Unverified state", "Next step", "Decisions",
-                "Failed attempts", "Questions for the owner")))
 
         def handoff(vault: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
             self.environment["LORELOOM_VAULT"] = str(vault)

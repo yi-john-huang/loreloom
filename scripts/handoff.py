@@ -239,7 +239,6 @@ def run_write_session(options: argparse.Namespace) -> int:
     settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
     here = Path.cwd()
     repository = vaultlib.require_repository(settings, here)
-    vaultlib.require_checkout(settings)
     project = repository if options.project is None else options.project
     require_name(project, "project")
     title = _one_line(options.title, "title")

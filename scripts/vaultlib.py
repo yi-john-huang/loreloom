@@ -532,7 +532,8 @@ def checkout_problem(settings: HandoffSettings) -> str | None:
         state = git_path(folder, "rebase-merge")
         if not branch and state is not None and state.exists():
             return (
-                "a rebase in it did not finish; run `git rebase --abort` in that folder"
+                "a rebase in it did not finish; when no other handoff command runs, "
+                "run `git rebase --abort` in that folder"
             )
         return f'it is on {branch or "no branch"}, not on "{settings.branch}"'
     return None
@@ -573,7 +574,12 @@ def handoffs_lock(settings: HandoffSettings) -> Iterator[None]:
     if common is None:
         yield  # The command itself names this problem.
         return
-    with open(common / "loreloom-handoffs.lock", "a", encoding="utf-8") as stream:
+    path = common / "loreloom-handoffs.lock"
+    try:
+        stream = open(path, "a", encoding="utf-8")
+    except OSError as error:
+        raise ToolError(f"cannot lock {to_posix(path)}: {error.strerror}") from None
+    with stream:
         end = time.monotonic() + LOCK_SECONDS
         while True:
             try:
@@ -641,7 +647,7 @@ def handoff_name(folder: Path, path: Path) -> str | None:
 def _names(result: subprocess.CompletedProcess[str]) -> list[str]:
     if result.returncode:
         return []
-    return [name.strip("\n") for name in result.stdout.split("\0") if name.strip("\n")]
+    return [name for name in result.stdout.split("\0") if name]
 
 
 class Change(NamedTuple):
@@ -652,20 +658,34 @@ class Change(NamedTuple):
     blob: str
 
 
+# The settings of the owner must not hide a commit from the check. `log.diffMerges` is
+# stronger than `-m`.
+_WHOLE_LOG = (
+    "-c", "log.showRoot=true", "-c", "log.diffMerges=separate",
+    "-c", "log.showSignature=false",
+)
+_RAW_CHANGE_RE = re.compile(r":[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [A-Z][0-9]*")
+
+
 def _changes(folder: Path, *arguments: str) -> list[Change] | None:
-    """Read the output of `git diff` or `git log`, or return None when git fails."""
+    """Read the output of `git diff` or `git log`, or return None when that fails."""
     result = run_git(
-        folder, "-c", "log.showRoot=true", *arguments, "--raw", "-z", "--no-abbrev",
-        "--no-renames", "--ignore-submodules=none",
+        folder, *_WHOLE_LOG, *arguments, "--raw", "-z", "--no-abbrev", "--no-renames",
+        "--ignore-submodules=none",
     )
     if result.returncode:
         return None
-    parts = [part.strip("\n") for part in result.stdout.split("\0")]
-    parts = [part for part in parts if part]
     changes = []
-    for facts, name in zip(parts[::2], parts[1::2], strict=True):
-        _old_mode, mode, _old_blob, blob, _status = facts.lstrip(":").split(" ")
-        changes.append(Change(name, mode, blob))
+    parts = iter(result.stdout.split("\0"))
+    for part in parts:
+        facts = part.lstrip("\n")  # `git log` puts a line break between two commits.
+        if not facts:
+            continue
+        found = _RAW_CHANGE_RE.fullmatch(facts)
+        name = next(parts, "")  # A name can hold a line break.
+        if not found or not name:
+            return None
+        changes.append(Change(name, *found.groups()))
     return changes
 
 
@@ -711,13 +731,13 @@ def _check_push(settings: HandoffSettings, folder: Path, paths: Iterable[Path]) 
         if not _in_scope(change.name):
             raise refuse(
                 f"the branch {settings.branch} holds a change outside projects/ and "
-                f"bots/: {change.name}"
+                f"bots/: {one_line(change.name)}"
             )
         if change.mode == "000000":
             continue  # The file is deleted.
         if change.mode not in ("100644", "100755"):
-            raise refuse(f"{change.name} is a link or a repository, not a file")
-        place = change.name
+            raise refuse(f"{one_line(change.name)} is a link or a repository, not a file")
+        place = one_line(change.name)
         if change in committed:
             place += " in a commit that is not pushed"
         texts[place, change.blob] = run_git(folder, "cat-file", "blob", change.blob).stdout
@@ -767,14 +787,40 @@ def _rebase(folder: Path, *arguments: str) -> str | None:
     # It keeps them in the stash. Without a reset, no later command could commit.
     unmerged = sorted(set(_names(run_git(
         folder, "diff", "--name-only", "--diff-filter=U", "-z"))))
-    if unmerged:
-        run_git(folder, "checkout", "--quiet", "HEAD", "--", *unmerged)
-        run_git(folder, "reset", "--quiet")
-        print(
-            f"note: an unsaved edit of {one_line(', '.join(unmerged))} has a conflict with "
-            "a newer handoff. The newer one is in the file, and the edit is in `git stash`.",
-            file=sys.stderr,
-        )
+    if not unmerged:
+        return None
+    problem = _restore(folder, unmerged)
+    print(
+        f"note: an unsaved edit of {one_line(', '.join(unmerged))} has a conflict with a "
+        "newer change on the remote. The edit is in `git stash`"
+        + ("." if problem else ", and the folder has the newer state."),
+        file=sys.stderr,
+    )
+    return problem
+
+
+def _restore(folder: Path, names: list[str]) -> str | None:
+    """Give files the state of the last commit. Return the reason when it fails."""
+    listed = run_git(
+        folder, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *names)
+    if listed.returncode:
+        return git_message(listed)
+    kept = [name for name in _names(listed) if name in names]
+    steps = [("reset", "--quiet")]
+    if kept:
+        # One name that the commit does not have would stop the whole checkout.
+        steps.insert(0, ("--literal-pathspecs", "checkout", "--quiet", "HEAD", "--", *kept))
+    for step in steps:
+        result = run_git(folder, *NO_HOOKS, *step)
+        if result.returncode:
+            return git_message(result)
+    for name in set(names) - set(kept):
+        path = folder / name
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+        except OSError as error:
+            return f"cannot delete {one_line(name)}: {error.strerror}"
     return None
 
 

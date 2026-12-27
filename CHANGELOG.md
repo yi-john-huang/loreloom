@@ -33,11 +33,14 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - `recall brief --owner` lists the open sessions of every project and flags each bot that missed a run. `scripts/lint_wiki.py` reports the same bots.
 - The validator checks each handoff when the branch is checked out. Without the checkout, it accepts a Wiki link to a handoff.
 - A gate in `scripts/check_local.sh` fails when `master` tracks a handoff, or when a vault with handoffs off holds their branch.
+- `loreloom install` connects Claude Code and Codex on one computer to the vault. It links the `recall`, `handoff`, and `pickup` skills, writes a `loreloom` launcher that works from every folder, records the path of the vault, and adds one session hook to the settings of each agent. It keeps every file and hook that it did not make, and `--uninstall` removes only its own unchanged items. See `docs/HANDOFFS.md`.
+- `scripts/session_hook.py` shows the brief of a listed repository when a session starts. In every other repository, and after an error, it prints nothing.
 - `scripts/run_tests.py`, which runs the unit tests in the project environment from any Python 3.
 
 ### Changed
 
 - The `ingest`, `query`, and `file-answer` skills start with a recall search. No skill reads the whole `index.md` or `log.md`, and a contract test fails when such an instruction returns.
+- The `recall`, `handoff`, and `pickup` skills use the `loreloom` command, so they work in every repository of a connected computer.
 - `scripts/validate_vault.py` does not scan `.spec/` for wikilinks, because specifications hold example links.
 - `scripts/validate_vault.py` now has `--mode daily` (default: basic frontmatter, required fields, broken wikilinks) and `--mode strict` (every earlier check). Set the default with `[tool.loreloom] validation_mode` or `LORELOOM_VALIDATION_MODE`. Run `--mode strict` to get the earlier behavior.
 - `scripts/doctor_vault.py` reports the configured validation mode with a recommendation, runs the validator in that mode, and warns when the lightweight layout is missing.

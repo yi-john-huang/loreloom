@@ -55,6 +55,34 @@ The tool pushes only when each address of `origin` is `private_remote` on `githu
 
 A bot name is a label, not an authentication. Everyone who can write to the vault can use the name of a bot.
 
+## Connect the coding agents of this computer
+
+The tools work inside the vault without an installation. To use them from your other repositories, run the installer one time on each computer:
+
+```sh
+uv run --locked python scripts/loreloom.py install
+```
+
+| The installer makes | Place on macOS and Linux | Purpose |
+|---|---|---|
+| The path of the vault | `~/.config/loreloom/config.toml` | Every tool finds the vault from any folder |
+| The launcher | `~/.local/bin/loreloom` | `loreloom` runs the tools, for example `loreloom recall search "tea"` |
+| Links to the `recall`, `handoff`, and `pickup` skills | `~/.claude/skills/` and `~/.codex/skills/` | Claude Code and Codex know the skills in every repository |
+| One `SessionStart` hook | `~/.claude/settings.json` and `~/.codex/hooks.json` | A new session sees its open handoffs |
+
+- The installer keeps each file, hook, and setting that it did not make. It reports each item that it could not make, does the other steps, and ends with exit status 1.
+- Run the command again after you move the vault. A second run without a change does nothing.
+- The installer lists its items in `~/.config/loreloom/installed.json`. `loreloom install --uninstall` removes only those items. An item that you changed stays.
+- On Windows, the launcher is `%LOCALAPPDATA%\Programs\loreloom\loreloom.cmd`, and the path of the vault is in `%APPDATA%\loreloom\`. When Windows does not allow a link, the installer copies the skill. Run the installer again after the skill changes. Nobody has tested the installer on Windows yet.
+
+### The session hook
+
+The hook runs at the start of each Claude Code or Codex session. In a repository on the `repositories` list, it adds the brief of that project to the session. The brief holds titles and dates, and no body text. In every other repository, and after an error, the hook prints nothing. It never stops a session. When the brief needs more than 2 seconds, the hook stops it and says so.
+
+Codex may ask you to trust the new hook. The hook does not run in Codex before you agree.
+
+A trial on 2026-12-27 on Linux passed with Claude Code 2.1.358 and Codex 0.180.0. Each agent named the open handoff at the start of a session, and named none without the hook.
+
 ## See what is open
 
 ```sh

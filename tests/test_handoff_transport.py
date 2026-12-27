@@ -600,6 +600,79 @@ class PushGuardTests(TransportCase):
         self.assertEqual((self.handoffs / free).read_text(), "my edit\n")
         self.assertEqual(git(self.handoffs, "status", "--porcelain"), f"M {free}")
 
+    def test_an_unsaved_edit_in_a_folder_that_became_a_file_stays_in_the_stash(self) -> None:
+        for name in ("foo/bar.md", "foo/deep/bar.md"):
+            with self.subTest(name=name):
+                name = f"projects/{len(name)}/{name}"
+                place = name[: name.index("/foo") + 4]
+                self.push(self.note(name, "first\n"))
+                other = self.root / f"computer-{len(name)}"
+                self.clone(other.name)
+                self.assert_exit(self.tool("setup", vault=other), 0)
+                git(other / "Handoffs", "rm", "--quiet", name)
+                git(other / "Handoffs", "add", self.note(place, "theirs\n", vault=other))
+                git(other / "Handoffs", "commit", "--quiet", "--message", "by hand")
+                git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
+                self.note(name, "my edit\n")
+                new = self.note(f"{place}/new.md", "my new file\n")
+                git(self.handoffs, "add", new)
+                settings = vaultlib.handoff_settings(self.vault)
+                with contextlib.redirect_stderr(io.StringIO()) as errors, \
+                        mock.patch.dict(os.environ, self.environment, clear=True):
+                    self.assertIsNone(vaultlib.fetch_handoffs(settings))
+                    self.assertIsNone(vaultlib.take_newer(settings))
+                self.assertIn("newer state", errors.getvalue())
+                self.assertEqual((self.handoffs / place).read_text(), "theirs\n")
+                self.assertEqual(git(self.handoffs, "show", f"stash@{{0}}:{name}"), "my edit")
+                self.assertEqual(
+                    git(self.handoffs, "show", f"stash@{{0}}:{new}"), "my new file")
+                self.assertEqual(git(self.handoffs, "status", "--porcelain"), "")
+
+    def test_a_failed_repair_is_not_hidden_by_a_second_rebase(self) -> None:
+        gone = "bots/demo-bot/gone.md"
+        self.push(self.note(gone, "first\n"))
+        other = self.second_computer()
+        git(other / "Handoffs", "rm", "--quiet", gone)
+        git(other / "Handoffs", "commit", "--quiet", "--message", "by hand")
+        git(other / "Handoffs", "push", "--quiet", str(self.remote), "handoffs")
+        self.note(gone, "my edit\n")
+        git(self.handoffs, "add", self.note("bots/demo-bot/new.md"))
+        git(self.handoffs, "commit", "--quiet", "--message", "new")
+        with mock.patch.dict(os.environ, self.environment, clear=True):
+            settings = vaultlib.handoff_settings(self.vault)
+            self.assertIsNone(vaultlib.fetch_handoffs(settings))
+            error = PermissionError(13, "Permission denied")
+            with mock.patch.object(Path, "unlink", side_effect=error), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertIn(f"{gone}: Permission denied", vaultlib.take_newer(settings) or "")
+
+    def test_a_name_is_never_a_pattern(self) -> None:
+        secret = "gh" + "p_" + "Ab3" * 12
+        self.note("projects/app1/a.md", f"{secret}\n")
+        self.assertIn("pushed", self.push(self.note("projects/app[1]/a.md")))
+        self.assertEqual(
+            self.remote_files(), ["bots/.keep", "projects/.keep", "projects/app[1]/a.md"])
+
+    def test_the_pathspec_variables_of_git_change_nothing(self) -> None:
+        write(self.vault, "handoffs/x.md", "x\n")
+        git(self.vault, "add", "--force", "handoffs/x.md")
+        for name in ("LITERAL", "GLOB", "NOGLOB", "ICASE"):
+            with self.subTest(name=name):
+                self.environment[f"GIT_{name}_PATHSPECS"] = "1"
+                self.assertIn("pushed", self.push(self.note(f"projects/notes/{name}.md")))
+                with mock.patch.dict(os.environ, self.environment, clear=True):
+                    listed = vaultlib.run_git(
+                        self.handoffs, "--literal-pathspecs", "ls-files", "--", "projects")
+                    self.assertEqual(listed.returncode, 0, listed.stderr)
+                    self.assertEqual(len(vaultlib.handoff_guard(self.vault)), 1)
+                del self.environment[f"GIT_{name}_PATHSPECS"]
+
+    def test_an_external_diff_does_not_hide_a_staged_handoff(self) -> None:
+        git(self.handoffs, "config", "diff.external", "true")
+        git(self.handoffs, "config", "diff.trustExitCode", "true")
+        self.assertIn("pushed", self.push(self.note("projects/notes/a.md")))
+        self.assertIn("projects/notes/a.md", self.remote_files())
+
     def test_a_failed_repair_after_a_rebase_is_reported(self) -> None:
         self.push(self.note("projects/notes/shared.md", "first\n"))
         other = self.second_computer()

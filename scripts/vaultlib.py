@@ -19,7 +19,7 @@ import time
 import tomllib
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import IO, Any, Iterable, Iterator, Mapping, NamedTuple
 from urllib.parse import unquote, urlsplit
 
@@ -313,6 +313,7 @@ def resolve_vault(
     )
 
 
+MAX_INTERVAL_HOURS = 24 * 366
 HANDOFF_TABLE = "[tool.loreloom.handoffs]"
 # A project, a bot, and a run are also a folder or a part of a file name.
 # Windows drops a space or a dot at the end, and it reserves some names for devices.
@@ -321,10 +322,12 @@ _NAME_RE = re.compile(
     r'[^/\\:*?"<>|\x00-\x1f\x7f-\x9f]+', re.IGNORECASE)
 _BRANCH_RE = re.compile(r"(?!-)[\w./-]+", re.ASCII)
 # A hook or another worktree can leave these set. Git would then use the wrong
-# repository.
+# repository, or read a path in another way.
 _GIT_LOCATION_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
     "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_NAMESPACE",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
 )
 
 
@@ -394,8 +397,11 @@ def handoff_settings(vault: Path) -> HandoffSettings:
         interval = bot.get("interval_hours") if isinstance(bot, dict) else None
         if not isinstance(routine, str) or not routine.strip():
             raise wrong(f"bots.{name}.routine", "the name of the routine")
-        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval <= 0:
-            raise wrong(f"bots.{name}.interval_hours", "a number of hours above 0")
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not (
+                0 < interval <= MAX_INTERVAL_HOURS):
+            raise wrong(
+                f"bots.{name}.interval_hours",
+                f"a number of hours above 0 and at most {MAX_INTERVAL_HOURS}")
         entries.append(BotSettings(name, routine, interval))
     return HandoffSettings(vault, bots=tuple(entries), **values)
 
@@ -783,8 +789,15 @@ def _rebase(folder: Path, *arguments: str) -> str | None:
     if result.returncode:
         run_git(folder, "rebase", "--abort")
         return git_message(result)
-    # Git reports success when only the unsaved edits of the owner have a conflict.
-    # It keeps them in the stash. Without a reset, no later command could commit.
+    return None
+
+
+def _keep_edits(folder: Path) -> str | None:
+    """Repair the folder when an unsaved edit has a conflict with a newer handoff.
+
+    Git reports a rebase with such a conflict as a success, and it keeps the edit in the
+    stash. Without a repair, no later command could commit.
+    """
     unmerged = sorted(set(_names(run_git(
         folder, "diff", "--name-only", "--diff-filter=U", "-z"))))
     if not unmerged:
@@ -801,26 +814,33 @@ def _rebase(folder: Path, *arguments: str) -> str | None:
 
 def _restore(folder: Path, names: list[str]) -> str | None:
     """Give files the state of the last commit. Return the reason when it fails."""
+    # The remote can have a file where the edit needs a folder.
+    folders = {
+        parent.as_posix() for name in names for parent in PurePosixPath(name).parents
+    } - {"."}
     listed = run_git(
-        folder, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *names)
+        folder, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--",
+        *names, *sorted(folders))
     if listed.returncode:
         return git_message(listed)
-    kept = [name for name in _names(listed) if name in names]
-    steps = [("reset", "--quiet")]
-    if kept:
-        # One name that the commit does not have would stop the whole checkout.
-        steps.insert(0, ("--literal-pathspecs", "checkout", "--quiet", "HEAD", "--", *kept))
-    for step in steps:
-        result = run_git(folder, *NO_HOOKS, *step)
-        if result.returncode:
-            return git_message(result)
-    for name in set(names) - set(kept):
-        path = folder / name
-        try:
+    kept = [name for name in _names(listed) if name in folders or name in names]
+    result = run_git(folder, "reset", "--quiet")
+    if result.returncode:
+        return git_message(result)
+    try:
+        for name in set(names) - set(kept):
+            path = folder / name
             if path.is_symlink() or path.is_file():
                 path.unlink()
-        except OSError as error:
-            return f"cannot delete {one_line(name)}: {error.strerror}"
+    except OSError as error:
+        return f"cannot delete {one_line(name)}: {error.strerror}"
+    if kept:
+        # One name that the commit does not have would stop the whole checkout. A folder
+        # in the place of a file goes away. All that it holds came from the stash.
+        result = run_git(
+            folder, *NO_HOOKS, "--literal-pathspecs", "checkout", "--quiet", "HEAD", "--", *kept)
+        if result.returncode:
+            return git_message(result)
     return None
 
 
@@ -845,7 +865,7 @@ def take_newer(settings: HandoffSettings) -> str | None:
         changed = _changes(folder, "log", "-m", "--format=", f"{remote}..HEAD")
         if changed and all(change.name.startswith("bots/") for change in changed):
             problem = _rebase(folder, "--strategy-option=ours", remote)
-    return problem
+    return problem or _keep_edits(folder)
 
 
 def _push(settings: HandoffSettings, folder: Path) -> str:
@@ -894,8 +914,8 @@ def commit_and_push(settings: HandoffSettings, paths: Iterable[Path], message: s
     folder = settings.vault / HANDOFFS_FOLDER
     names = _check_push(settings, folder, paths)
     if names:
-        _change_git(folder, "add", "--force", "--", *names)
-    if run_git(folder, "diff", "--cached", "--quiet").returncode:
+        _change_git(folder, "--literal-pathspecs", "add", "--force", "--", *names)
+    if run_git(folder, "diff", "--cached", "--quiet", "--no-ext-diff").returncode:
         _change_git(folder, *NO_HOOKS, "commit", "--quiet", "--no-gpg-sign", "--message", message)
     return _push(settings, folder)
 

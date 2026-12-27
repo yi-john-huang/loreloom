@@ -39,7 +39,7 @@ interval_hours = 24
 | `repositories` | Names of the repositories whose coding sessions may write a handoff. The name has no owner. Letter case does not matter |
 | `bots.<name>` | One table for each bot that may write a handoff |
 | `routine` | The one routine of the bot |
-| `interval_hours` | Hours between two runs. The owner brief reports a bot that is more than 12 hours late |
+| `interval_hours` | Hours between two runs, at most 8784 (one year). The owner brief reports a bot that is more than 12 hours late |
 
 A writer that is not listed gets exit status 3, and the tool writes nothing. An empty list refuses every writer of that kind. Keep work repositories off the list, because this vault holds personal notes only.
 

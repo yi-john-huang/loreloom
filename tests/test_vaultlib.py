@@ -430,6 +430,9 @@ class HandoffIdentityTests(unittest.TestCase):
             ("bots.demo-bot.routine", '"garden-digest"', '""'),
             ("bots.demo-bot.interval_hours", "= 24", "= 0"),
             ("bots.demo-bot.interval_hours", "= 24", "= true"),
+            ("bots.demo-bot.interval_hours", "= 24", "= nan"),
+            ("bots.demo-bot.interval_hours", "= 24", "= inf"),
+            ("bots.demo-bot.interval_hours", "= 24", "= 1e300"),
             ("bots.demo-bot.interval_hours", "interval_hours = 24", ""),
             ('bots', "bots.demo-bot]", 'bots."a/b"]'),
         ):

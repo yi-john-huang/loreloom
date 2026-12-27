@@ -312,7 +312,7 @@ class NameTests(unittest.TestCase):
             (Path(__file__).resolve().parents[1] / "schemas/handoff.schema.json").read_text())
         rule = re.compile(schema["$defs"]["name"]["pattern"])
         good = ("a", "demo-bot", "my bot", "園藝", ".hidden", "a.b", "console", "com10", "2026-12-27")
-        bad = ("", " ", "   ", " a", "a ", "a.", ".", "..", "...", "CON", "nul.txt", "Com1", "a/b",
+        bad = ("", " ", "   ", " a", "a ", "a.", ".", "..", "...", "CON", "nul.txt", ".git", ".GIT", "git~1", "Com1", "a/b",
                "a\\b", "a:b", "a\nb", "a\x7f", "a\x9bb", "a\u3000")
         for names, expected in ((good, True), (bad, False)):
             for name in names:

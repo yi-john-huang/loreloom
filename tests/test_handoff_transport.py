@@ -540,6 +540,21 @@ class PushGuardTests(TransportCase):
                 with mock.patch.object(vaultlib, "run_git", return_value=result):
                     self.assertIsNone(vaultlib._changes(self.handoffs, "log"))
 
+    def test_a_change_that_git_cannot_read_is_a_refusal(self) -> None:
+        real = vaultlib.run_git
+
+        def broken(folder: Path, *arguments: str, **options: float):
+            if "cat-file" in arguments:
+                return subprocess.CompletedProcess([], 128, "", "fatal: bad file")
+            return real(folder, *arguments, **options)
+
+        git(self.handoffs, "add", self.note("projects/notes/a.md"))
+        before = self.state()
+        with mock.patch.object(vaultlib, "run_git", broken):
+            message = self.assert_push_fails(5, "projects/notes/a.md")
+        self.assertIn("cannot read projects/notes/a.md: fatal: bad file", message)
+        self.assertEqual(self.state(), before)
+
     def test_a_line_break_in_a_name_is_kept(self) -> None:
         names = ["\n", "\nprojects/notes/a.md", "projects/notes/a.md\n"]
         for name in names:

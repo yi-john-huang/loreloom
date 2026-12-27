@@ -317,8 +317,9 @@ MAX_INTERVAL_HOURS = 24 * 366
 HANDOFF_TABLE = "[tool.loreloom.handoffs]"
 # A project, a bot, and a run are also a folder or a part of a file name.
 # Windows drops a space or a dot at the end, and it reserves some names for devices.
+# Git never adds a file from a folder with the name .git.
 _NAME_RE = re.compile(
-    r"(?!\s)(?!.*[\s.]\Z)(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|\Z))"
+    r"(?!\s)(?!.*[\s.]\Z)(?!(?:\.git|git~1)\Z)(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|\Z))"
     r'[^/\\:*?"<>|\x00-\x1f\x7f-\x9f]+', re.IGNORECASE)
 _BRANCH_RE = re.compile(r"(?!-)[\w./-]+", re.ASCII)
 # A hook or another worktree can leave these set. Git would then use the wrong
@@ -746,7 +747,10 @@ def _check_push(settings: HandoffSettings, folder: Path, paths: Iterable[Path]) 
         place = one_line(change.name)
         if change in committed:
             place += " in a commit that is not pushed"
-        texts[place, change.blob] = run_git(folder, "cat-file", "blob", change.blob).stdout
+        blob = run_git(folder, "cat-file", "blob", change.blob)
+        if blob.returncode:
+            raise refuse(f"git cannot read {place}: {git_message(blob)}")
+        texts[place, change.blob] = blob.stdout
     for name in names:
         texts[name, ""] = (folder / name).read_text(encoding="utf-8", errors="replace")
     for (place, _blob), text in texts.items():

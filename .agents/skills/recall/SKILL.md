@@ -7,12 +7,14 @@ description: Find Wiki pages and agent handoffs with a ranked local search in Ch
 
 Find the few records that matter, then read only those. Do not load the whole index or the whole log.
 
+The commands below work from every folder when the owner has [connected this computer](../../../docs/HANDOFFS.md#connect-the-coding-agents-of-this-computer). When the shell does not find `loreloom` and you work in the vault itself, use `uv run --locked python scripts/loreloom.py` in its place. In another repository, ask the owner to connect the computer.
+
 ## Steps
 
 1. Search with the key terms of the task:
 
    ```sh
-   uv run --locked python scripts/loreloom.py recall search "京都 旅館"
+   loreloom recall search "京都 旅館"
    ```
 
    Each line is one record, best first. The tab-separated fields are path, title, summary, type, status, confidence, and updated date. A missing field prints as `-`.
@@ -41,8 +43,8 @@ All filters combine with AND.
 Use the brief at the start of a session or a bot run. It lists open handoffs, and recent pages for a project, in at most 1,500 estimated tokens. It shows no body text.
 
 ```sh
-uv run --locked python scripts/loreloom.py recall brief --project my-project
-uv run --locked python scripts/loreloom.py recall brief --bot my-bot
+loreloom recall brief --project my-project
+loreloom recall brief --bot my-bot
 ```
 
 Without `--project` and `--bot`, the project is the current Git repository. A project brief is newest first. A bot brief is oldest first, because the next run handles the handoffs in order.

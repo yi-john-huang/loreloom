@@ -194,6 +194,21 @@ class HandoffSkillTests(unittest.TestCase):
                 with self.subTest(name=name, command=" ".join(words)):
                     loreloom.build_parser().parse_args(words)
 
+    def test_each_installed_skill_works_outside_the_vault(self) -> None:
+        for name in loreloom.install_agents.SKILLS:
+            text = read(SKILLS / name / "SKILL.md")
+            with self.subTest(name=name):
+                intro, _, rest = text.partition("\n## ")
+                self.assertIn("`uv run --locked python scripts/loreloom.py`", intro)
+                self.assertIn("docs/HANDOFFS.md#connect-the-coding-agents", intro)
+                self.assertNotIn("uv run", rest)
+                for block in re.findall(r"^ *```sh\n(.*?)^ *```", rest, re.MULTILINE | re.DOTALL):
+                    for line in block.replace("\\\n", " ").splitlines():
+                        words = shlex.split(line, comments=True)
+                        self.assertEqual(words[0], "loreloom")
+                        loreloom.build_parser().parse_args(words[1:])
+        self.assertIn("\n## Connect the coding agents of this computer\n", self.guide)
+
     def test_the_session_skill_names_every_section_and_the_check(self) -> None:
         text = section(self.handoff, "Session handoff")
         for heading in loreloom.handoff.SESSION_SECTIONS:

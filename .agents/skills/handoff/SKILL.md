@@ -7,12 +7,7 @@ description: Write a handoff that tells the next agent or the next bot run where
 
 Write one file that lets the next reader continue without this conversation. The tool fills the frontmatter, screens the text for secrets, and stores the file on the handoffs branch.
 
-In the commands below, `loreloom` stands for this command. It works from every folder:
-
-```sh
-export LORELOOM_VAULT=/path/to/the/vault
-uv run --locked --project "$LORELOOM_VAULT" python "$LORELOOM_VAULT/scripts/loreloom.py" --help
-```
+The commands below work from every folder when the owner has [connected this computer](../../../docs/HANDOFFS.md#connect-the-coding-agents-of-this-computer). When the shell does not find `loreloom` and you work in the vault itself, use `uv run --locked python scripts/loreloom.py` in its place. In another repository, ask the owner to connect the computer.
 
 ## Session handoff
 

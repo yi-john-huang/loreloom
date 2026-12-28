@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -225,6 +226,81 @@ class DoctorVaultTests(unittest.TestCase):
         self.write("pyproject.toml",
                    '[tool.loreloom.handoffs]\nprivate_remote = "yi-john-huang/loreloom"\n')
         self.assertEqual(status(framework), "FAIL")
+
+    def test_a_declared_private_origin_on_another_host_passes(self) -> None:
+        def check(declared: str, address: str) -> doctor_vault.Check:
+            self.write("pyproject.toml",
+                       f'[tool.loreloom.handoffs]\nprivate_remote = "{declared}"\n')
+            subprocess.run(
+                ["git", "config", "remote.origin.url", address], cwd=self.repo, check=True)
+            return doctor_vault._origin_check(self.repo)
+
+        ssh = "git" + "@"
+        for declared, address, status in (
+            ("git.example.com/team/vault", f"{ssh}git.example.com:Team/vault.git", "PASS"),
+            ("git.example.com/a/b/vault", "https://git.example.com/a/b/vault.git", "PASS"),
+            ("git.example.com:8443/team/vault", "https://git.example.com:8443/team/vault", "PASS"),
+            ("git.example.com/team/vault", "https://git.example.com:8443/team/vault", "WARN"),
+            ("team/vault", f"{ssh}git.example.com:team/vault.git", "WARN"),
+            ("team/vault", f"{ssh}github.com-work:team/vault.git", "WARN"),
+            (f"demo{'@'}git.example.com/team/vault", "https://git.example.com/team/vault", "WARN"),
+        ):
+            with self.subTest(declared=declared, address=address):
+                found = check(declared, address)
+                self.assertEqual(found.status, status, found.detail)
+                self.assertNotIn("@", found.detail)
+        self.assertIn("alias", check("team/vault", f"{ssh}work:team/vault.git").detail)
+
+    def test_the_doctor_reports_when_the_registry_cannot_load(self) -> None:
+        with mock.patch.object(
+            doctor_vault.importlib, "import_module", side_effect=SystemExit(2)
+        ):
+            checks = self.by_name(doctor_vault.core_checks(self.repo))
+        self.assertEqual(checks["remote-privacy"].status, "WARN")
+        self.assertIn("dependencies", checks["remote-privacy"].detail)
+
+    @unittest.skipIf(
+        os.name == "nt" or not shutil.which("bash"), "the local checks need a POSIX shell")
+    def test_the_local_checks_know_every_form_and_print_no_credential(self) -> None:
+        tools = Path(self.temporary.name) / "bin"
+        tools.mkdir()
+        uv = tools / "uv"
+        uv.write_text(
+            f'#!/bin/sh\n[ "$3" = python ] || exit 0\nshift 3\nexec "{sys.executable}" "$@"\n',
+            encoding="utf-8")
+        uv.chmod(0o755)
+        script = Path(__file__).resolve().parents[1] / "scripts" / "check_local.sh"
+        token = "to" + "ken123"
+        at = "@"
+
+        def run(command: str) -> str:
+            result = subprocess.run(
+                ["bash", "-c",
+                 'cd "$VAULT" && source "$CHECKS" && cd "$VAULT" && ' + command],
+                env=os.environ | {
+                    "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "VAULT": str(self.repo),
+                    "CHECKS": str(script), "CHECK_LOCAL_SOURCE_ONLY": "1",
+                },
+                capture_output=True, encoding="utf-8",
+            )
+            return result.stdout + result.stderr
+
+        self.assertEqual(run("classify_origin").strip(), "absent")
+        subprocess.run(["git", "remote", "add", "origin", "x"], cwd=self.repo, check=True)
+        public = f"https://demo:{token}{at}github.com/Yi-John-Huang/loreloom.git"
+        for address, kind in (
+            (public, "public"), (public.replace("https", "ssh"), "public"),
+            ("https://git.example.com/yi-john-huang/loreloom", "other"), ("x", "other"),
+        ):
+            with self.subTest(address=address):
+                subprocess.run(
+                    ["git", "remote", "set-url", "origin", address], cwd=self.repo, check=True)
+                self.assertEqual(run("classify_origin").strip(), kind)
+        subprocess.run(["git", "remote", "set-url", "origin", public], cwd=self.repo, check=True)
+        output = run("run_doctor_isolated")
+        self.assertIn("public Loreloom framework", output)
+        self.assertNotIn(token, output)
+        self.assertNotIn("demo", output)
 
     def test_the_doctor_and_the_transport_ignore_the_same_git_variables(self) -> None:
         self.assertEqual(

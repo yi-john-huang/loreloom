@@ -243,6 +243,59 @@ class HandoffSkillTests(unittest.TestCase):
         for key in loreloom.handoff.STATE_KEYS:
             self.assertIn(f'"{key}"', self.bots)
 
+    def test_the_bot_guide_has_the_result_tables_of_the_code(self) -> None:
+        results = loreloom.handoff.results
+
+        def rows(heading: str) -> dict[str, str]:
+            table = self.bots.partition(f"| {heading} | Do this |\n|---|---|\n")[2]
+            table = table.partition("\n\n")[0]
+            return dict(
+                (cell.strip() for cell in row.strip("|").split("|")) for row in table.splitlines())
+
+        ends = rows("`end-run` exits with")
+        self.assertEqual(len(ends), 2)
+        named, others = ends
+        codes = {
+            row["end-run"] for row in results.TABLE.values() if row["end-run"]}
+        self.assertEqual({int(code) for code in re.findall(r"\d", named + others)}, codes)
+        # Only a problem of the state file can be corrected by the bot.
+        correct = {results.code("A4", "end-run"), results.code("A5", "end-run")}
+        self.assertEqual({int(code) for code in re.findall(r"\d", named)}, correct)
+        self.assertIn("names the state file", named)
+        self.assertIn("one more time", ends[named])
+        self.assertIn("Do not try again", ends[others])
+
+        starts = rows("`start-run`")
+        self.assertEqual(len(starts), 4)
+        ended = next(row for row in starts if "has ended" in row)
+        self.assertIn(str(results.code("A6", "start-run")), ended)
+        self.assertIn("new run ID", starts[ended])
+        text = "\n".join(starts)
+        self.assertIn(f"`{loreloom.handoff.NO_PRIOR_STATE}`", text)
+        self.assertIn("earlier start of this run", text)
+        for row, action in starts.items():
+            if loreloom.handoff.NO_PRIOR_STATE in row:
+                self.assertIn("without earlier state", action)
+        self.assertIn("BOT_RUNS.md#1-start", section(self.pickup, "Bot run"))
+        self.assertIn("saved, not published", self.bots)
+
+    def test_the_guide_explains_every_result(self) -> None:
+        results = loreloom.handoff.results
+        table = self.guide.partition("| Exit status | Meaning |\n|---|---|\n")[2]
+        shown = {int(code) for code in re.findall(r"^\| (\d) \|", table, re.MULTILINE)}
+        codes = {code for row in results.TABLE.values() for code in row.values()} - {None}
+        self.assertEqual(shown, codes)
+        for words in ("saved, not published", "not saved", "pushed to handoffs",
+                      "written on this computer (auto_push is off)"):
+            self.assertIn(f"`{words}", self.guide)
+        conflicts = section(self.guide, "Your own edits, and conflicts")
+        for words in ("loreloom sync --keep mine", "loreloom sync --keep remote", "30 days"):
+            self.assertIn(words, conflicts)
+        update = section(self.guide, "Before you update from an older version")
+        self.assert_order(update, "status --short", "Handoffs add", "Handoffs commit", "sync")
+        self.assertNotIn("stash", self.guide.replace(update, ""))
+        self.assertIn("SSH configuration", self.guide)
+
     def test_the_example_state_file_is_valid(self) -> None:
         (example,) = re.findall(r"```json\n(.*?)```", self.bots, re.DOTALL)
         with tempfile.TemporaryDirectory() as folder:

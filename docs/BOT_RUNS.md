@@ -19,9 +19,16 @@ uv run --locked python scripts/loreloom.py handoff start-run --bot my-bot --run-
 | `--bot` | The name of the bot in `pyproject.toml` |
 | `--run-id` | A name for this run, such as the date. Use the same value for `end-run`. A second run on one day needs a new value, such as `2026-12-27-2` |
 
-The command fetches the handoffs, marks the open ones of this bot as `picked-up`, and lists them, oldest first. The last line is JSON: `handoffs` holds the paths. You can repeat the command with the same run ID.
+The command fetches the handoffs, marks the ones that no run has closed as `picked-up`, and lists them, oldest first. The last line is JSON: `handoffs` holds the paths. You can repeat the command with the same run ID, and you get the same list again.
 
-If the command fails, or prints a line that starts with `no prior state`, do the routine without earlier state. Do not stop the run.
+No result stops the routine:
+
+| `start-run` | Do this |
+|---|---|
+| Prints a list | Use it as the earlier state |
+| Exits with an error, and an earlier start of this run printed a list | Use that list |
+| Exits with 1, because the run has ended | Start one more time with a new run ID |
+| Exits with another error, or prints `no prior state` | Do the routine without earlier state |
 
 ## 2. Work
 
@@ -63,19 +70,20 @@ The command writes the handoff, closes the ones that this run picked up, and pus
 
 ```text
 handoff: pushed Handoffs/bots/my-bot/20261227T010000Z-my-bot-2026-12-27.md
-handoff: FAILED (exit 6) the handoff is committed on this computer but not pushed: …
+handoff: FAILED (exit 6) saved, not published: …
 ```
 
 ## 4. Report
 
-Put the whole `handoff:` line in the text of the pull request, word for word, also when it says `FAILED` or `not pushed`. The owner sees a lost handoff only there. Without a pull request, put the line in the last message of the run.
+Put the whole `handoff:` line in the text of the pull request, word for word, also when it says `FAILED`. The owner sees a lost handoff only there. Without a pull request, put the line in the last message of the run.
 
 A handoff that fails does not stop the routine:
 
-| Exit status | Do this |
+| `end-run` exits with | Do this |
 |---|---|
-| 2 | Correct the state file, and run the command one more time |
-| 4 | Remove the value that the message names, and run the command one more time |
-| 1, 3, 5, 6 | Do not try again. Report the line. The next run pushes what is left |
+| 2 or 4, and the message names the state file | Correct the file, and run the command one more time |
+| 2 or 4 in every other case, and 1, 3, 5, 6 | Do not try again. Report the line |
+
+After `saved, not published`, the handoff is safe on this computer, and a later command publishes it. After `not saved`, only the line in your report exists.
 
 Do not commit or push the handoffs branch yourself. Do not put a secret or personal data in the state file.

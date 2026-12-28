@@ -7,18 +7,23 @@ worktree. `master` ignores that folder, so no handoff reaches `master`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import publish  # noqa: E402
 import recall  # noqa: E402
+import records  # noqa: E402
+import registry  # noqa: E402
+import results  # noqa: E402
 import vaultlib  # noqa: E402
 
 FOLDER = vaultlib.HANDOFFS_FOLDER
@@ -35,10 +40,8 @@ RUN_LISTS = {  # Key in the state file: section of the handoff.
 STATE_KEYS = ("summary", *RUN_LISTS, "ignored")
 RUNS_FOLDER = Path(".loreloom") / "runs"
 NO_PRIOR_STATE = "no prior state"
+NOT_TAKEN = "the newer handoffs could not be taken"
 SLUG_LENGTH = 40
-# These values are plain words, true, or false. Every other value is quoted, because
-# YAML reads an unquoted 0123456 as a number.
-PLAIN_FIELDS = ("type", "kind", "status", "created", "updated", "dirty")
 
 
 def _branch_exists(vault: Path, name: str) -> bool:
@@ -79,8 +82,12 @@ def _add_worktree(settings: vaultlib.HandoffSettings) -> None:
 
 
 def set_up(settings: vaultlib.HandoffSettings) -> Path:
-    """Make Handoffs/ the checkout of the handoffs branch. Repeating it is safe."""
+    """Make Handoffs/ the checkout of the handoffs branch. Repeating it is safe.
+
+    A refused remote is never contacted, and the checkout is made without it.
+    """
     vaultlib.require_enabled(settings)
+    registry.private_identity(settings.private_remote)  # A wrong value is an error.
     vault, folder = settings.vault, settings.vault / FOLDER
     if vaultlib.checkout_problem(settings) is None:
         return folder
@@ -92,12 +99,14 @@ def set_up(settings: vaultlib.HandoffSettings) -> Path:
             f"{vaultlib.to_posix(vault)} must be a Git repository that ignores the "
             f"checkout: add the line /{FOLDER}/ to its .gitignore first"
         )
-    problem = vaultlib.fetch_handoffs(settings)
-    if problem:
-        _note(
-            f"could not reach the remote ({problem}); the branch stays on this "
-            "computer until the next push"
-        )
+    if settings.auto_push or settings.private_remote.strip():
+        with contextlib.suppress(publish.RemoteRefused):  # The caller reports it.
+            problem = publish.fetch(settings, vault)
+            if problem:
+                _note(
+                    f"could not reach the remote ({problem}); the branch stays on this "
+                    "computer until the next push"
+                )
     _add_worktree(settings)
     for name in vaultlib.HANDOFF_ROOTS:
         root = folder / name
@@ -107,18 +116,55 @@ def set_up(settings: vaultlib.HandoffSettings) -> Path:
     return folder
 
 
-def sync(settings: vaultlib.HandoffSettings) -> None:
-    """Take newer handoffs before a session step. Offline, the local state is used."""
+def _take_over_keep_files(engine: publish.Engine) -> None:
+    """Let the engine publish the empty files that keep projects/ and bots/."""
+    for name in records.KEEP_FILES:
+        if engine.text(name) == b"" and engine.own_text(name) is None:
+            engine.adopt(name, "")
+
+
+def _plan_newer(engine: publish.Engine) -> tuple[publish.Plan | None, str]:
+    """Fetch, and plan the newer changes. Without a plan the local state is used.
+
+    Return the plan, or None and the reason in a few words. A note has the details.
+    """
+    if not engine.settings.auto_push:
+        return None, ""
+    if engine.busy:
+        _note(f"could not take newer handoffs from the remote: {engine.busy}")
+        return None, NOT_TAKEN
+    reason = "fetch failed"
+    try:
+        details = engine.fetch()
+    except publish.RemoteRefused as error:
+        reason, details = "the remote is refused", str(error)
+    except vaultlib.ToolError as error:
+        details = str(error)
+    if details is None:
+        plan, stopped = engine.plan(), engine.is_stopped()
+        if not stopped:
+            return plan, ""
+        reason = "a commit that is not pushed has a problem"
+        details = "; ".join(problem.text for problem in stopped)
+    _note(f"could not take newer handoffs from the remote: {details}")
+    return None, reason
+
+
+def _report(outcome: results.Outcome, settings: vaultlib.HandoffSettings, command: str) -> str:
+    """Return the line for a record that is saved, or raise when it is not published."""
+    for problem in outcome.others:
+        _note(problem.text)
+    if outcome.problems:
+        raise vaultlib.ToolError(
+            "saved, not published: " + "; ".join(problem.text for problem in outcome.problems),
+            outcome.code(command))
     if not settings.auto_push:
-        return
-    vaultlib.require_checkout(settings)
-    problem = vaultlib.fetch_handoffs(settings) or vaultlib.take_newer(settings)
-    if problem:
-        _note(f"could not take newer handoffs from the remote: {problem}")
+        return "written on this computer (auto_push is off)"
+    return f"pushed to {settings.branch}"
 
 
 def _note(text: str) -> None:
-    print(f"note: {text}", file=sys.stderr)
+    publish.note(text)
 
 
 def _now() -> datetime:
@@ -188,33 +234,17 @@ def read_draft(path: Path, allowed: Sequence[str]) -> str:
     return re.sub(r"\A\s*(?:# [^\n]*\n)?\s*", "", text).rstrip() + "\n"
 
 
-def render(fields: dict[str, Any], body: str) -> str:
-    lines = []
-    for name, value in fields.items():
-        plain = name in PLAIN_FIELDS and not isinstance(value, bool)
-        lines.append(f"{name}: {value if plain else vaultlib.json_text(value)}")
-    return "---\n" + "\n".join(lines) + f"\n---\n\n# {fields['title']}\n\n{body}"
-
-
-def create(
-    settings: vaultlib.HandoffSettings, relative: str, text: str, allowed: Sequence[str] = ()
-) -> Path:
+def save_new(engine: publish.Engine, name: str, text: str) -> None:
     """Write a new handoff. It never replaces a file, and a refusal leaves nothing."""
-    vaultlib.require_clean(text, "the handoff", allowed)
-    path = vaultlib.require_checkout(settings) / relative
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "x", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-    except FileExistsError:
-        raise vaultlib.ToolError(
-            f"{vaultlib.to_posix(path)} exists; nothing is written", vaultlib.EXIT_CLASH
-        ) from None
-    except OSError as error:
-        raise vaultlib.ToolError(
-            f"cannot write {vaultlib.to_posix(path)}: {error.strerror}"
-        ) from None
-    return path
+    path = vaultlib.to_posix(engine.folder / name)
+    vaultlib.require_clean(name, "the name of the handoff")
+    records.require_clean("the handoff", text)
+    wrong = records.problems(name, text)
+    if wrong:
+        raise vaultlib.ToolError(f"the handoff is not valid: {wrong[0]}")
+    place = engine.head()
+    if engine.exists(name) or not engine.save(name, text, expected=None, place=place):
+        raise vaultlib.ToolError(f"{path} exists", vaultlib.EXIT_CLASH)
 
 
 def _git_facts(folder: Path) -> dict[str, Any]:
@@ -235,8 +265,10 @@ def _git_facts(folder: Path) -> dict[str, Any]:
     }
 
 
-def run_write_session(options: argparse.Namespace) -> int:
-    settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+def _session_text(
+    settings: vaultlib.HandoffSettings, options: argparse.Namespace
+) -> tuple[str, str]:
+    """Return the name and the text of a new session handoff."""
     here = Path.cwd()
     repository = vaultlib.require_repository(settings, here)
     project = repository if options.project is None else options.project
@@ -253,98 +285,152 @@ def run_write_session(options: argparse.Namespace) -> int:
     if options.allow_pattern:
         fields["allowed_patterns"] = sorted(set(options.allow_pattern))
     name = f"{now:%Y%m%dT%H%M%SZ}-{_slug(agent)}-{_slug(title)}.md"
-    with vaultlib.handoffs_lock(settings):
-        path = create(
-            settings, f"projects/{project}/{name}", render(fields, body), options.allow_pattern
-        )
-        print(vaultlib.to_posix(path))
-        print(vaultlib.commit_and_push(settings, [path], f"Add handoff {path.stem}"))
+    return f"projects/{project}/{name}", records.render(fields, body)
+
+
+def run_write_session(options: argparse.Namespace) -> int:
+    with publish.nothing_saved():
+        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+        name, text = _session_text(settings, options)
+    with publish.opened(settings) as engine:
+        with publish.nothing_saved():
+            save_new(engine, name, text)
+        return _publish_session(engine, name, "Add")
+
+
+def _publish_session(engine: publish.Engine, name: str, verb: str) -> int:
+    path = engine.folder / name
+    print(vaultlib.to_posix(path))
+    outcome = engine.publish([name], f"{verb} handoff {path.stem}")
+    print(_report(outcome, engine.settings, "session"))
     return vaultlib.EXIT_OK
 
 
-def find(settings: vaultlib.HandoffSettings, given: str) -> Path:
-    """Return a handoff from a full path, a path in the vault, or a relative path."""
+def name_of(settings: vaultlib.HandoffSettings, given: str) -> str:
+    """Return the name of a handoff from a full path, a vault path, or a relative path.
+
+    The file can still be on its way from the remote.
+    """
     folder = vaultlib.require_checkout(settings)
     path = Path(given)
     if path.parts[:1] == (FOLDER,):
         path = settings.vault / path
     path = Path.cwd() / path
-    if vaultlib.handoff_name(folder, path) is None:
-        raise vaultlib.ToolError(
-            f"{vaultlib.to_posix(given)} is not a handoff under "
-            f"{vaultlib.to_posix(folder)}/projects or /bots"
-        )
-    return path
-
-
-def read(path: Path) -> tuple[dict[str, Any], str]:
-    """Return the frontmatter and the whole text, with its line ends unchanged."""
+    wrong = vaultlib.ToolError(
+        f"{publish.safe_name(vaultlib.to_posix(given))} is not a handoff under "
+        f"{vaultlib.to_posix(folder)}/projects or /bots"
+    )
     try:
-        with open(path, encoding="utf-8", newline="") as stream:
-            text = stream.read()
-    except (OSError, UnicodeError) as error:
-        raise vaultlib.ToolError(
-            f"cannot read {vaultlib.to_posix(path)}: {error.__class__.__name__}"
-        ) from None
-    metadata, _body, problem = vaultlib.parse_frontmatter(text)
+        relative = path.relative_to(folder)
+    except ValueError:
+        raise wrong from None
+    # A link on the way would let a file from another place in.
+    plain = ".." not in relative.parts and path.resolve() == folder.resolve() / relative
+    name = relative.as_posix()
+    if not plain or records.kind(name) != "record":
+        raise wrong
+    return name
+
+
+def read(place: str, data: bytes | None) -> dict[str, Any]:
+    """Return the frontmatter of a handoff. `place` is its path for a message."""
+    if data is None:
+        raise vaultlib.ToolError(f"{place} does not exist")
+    metadata, _body, problem = records.read(data)
     if metadata is None or metadata.get("type") != "handoff":
         reason = problem or "its frontmatter is not of type handoff"
-        raise vaultlib.ToolError(f"{vaultlib.to_posix(path)}: {reason}")
-    return metadata, text
+        raise vaultlib.ToolError(f"{place}: {reason}")
+    return metadata
 
 
-def change(path: Path, updates: dict[str, str], extra: str = "") -> None:
-    """Set frontmatter lines and add text at the end. Every other byte stays."""
-    metadata, text = read(path)
-    block = vaultlib.FRONTMATTER_RE.match(text)[1]
-    line_end = "\r\n" if "\r\n" in block else "\n"
-    lines = block.split(line_end)
-    for name, value in updates.items():
-        plain = name in PLAIN_FIELDS
-        line = f"{name}: {value if plain else vaultlib.json_text(value)}"
-        places = [i for i, old in enumerate(lines) if old.startswith(f"{name}:")]
-        if places:
-            lines[places[0]] = line
-        else:
-            lines.append(line)
-    start = text.index(block)
-    body = text[start + len(block) :]
-    if extra:
-        body += ("" if body.endswith("\n") else "\n") + extra
-    new = text[:start] + line_end.join(lines) + body
-    # Hand-written frontmatter can spread a value over several lines.
-    result = vaultlib.parse_frontmatter(new)[0] or {}
-    if {name: value for name, value in result.items() if name not in updates} != {
-        name: value for name, value in metadata.items() if name not in updates
-    } or not set(updates) <= set(result):
-        raise vaultlib.ToolError(
-            f"{vaultlib.to_posix(path)}: cannot change {', '.join(updates)} in this frontmatter"
-        )
-    allowed = metadata.get("allowed_patterns")
-    allowed = [name for name in vaultlib.PERSONAL_CATEGORIES
-               if isinstance(allowed, list) and name in allowed]
-    vaultlib.require_clean(new, "the handoff", allowed)
-    temporary = path.with_name(f".{path.name}.new")
+def _changed(place: str, data: bytes, updates: dict[str, str], extra: str) -> str:
     try:
-        with open(temporary, "w", encoding="utf-8", newline="") as stream:
-            stream.write(new)
-        temporary.replace(path)
-    except OSError as error:
-        temporary.unlink(missing_ok=True)
+        return records.change(data.decode("utf-8"), updates, extra)
+    except (UnicodeError, vaultlib.ToolError) as error:
+        raise vaultlib.ToolError(f"{place}: {vaultlib.first_line(error)}") from None
+
+
+def _place(engine: publish.Engine, name: str) -> str:
+    return f"{vaultlib.to_posix(engine.folder)}/{publish.safe_name(name)}"
+
+
+def require_own(engine: publish.Engine, plan: publish.Plan | None, name: str) -> None:
+    """Refuse a record that no command made."""
+    if engine.own_text(name, plan) is None:
+        shown = publish.safe_name(name)
         raise vaultlib.ToolError(
-            f"cannot write {vaultlib.to_posix(path)}: {error.strerror}"
-        ) from None
+            f"no command made {shown}. When it is yours, publish it first: "
+            f"`git -C {FOLDER} add {publish.in_shell(name, '')}`, and then `git -C {FOLDER} commit`",
+            vaultlib.EXIT_CLASH)
 
 
-def require_state(path: Path, metadata: dict[str, Any], kind: str, status: str) -> None:
-    name = vaultlib.to_posix(path)
-    if metadata.get("kind") != kind:
-        raise vaultlib.ToolError(f"{name} is not a {kind} handoff")
+def require_status(place: str, metadata: dict[str, Any], status: str) -> None:
     if metadata.get("status") != status:
         raise vaultlib.ToolError(
-            f'{name} has status "{vaultlib.one_line(str(metadata.get("status")))}"; '
+            f'{place} has status "{records.shown(metadata.get("status"))}"; '
             f'this step needs "{status}"'
         )
+
+
+def change(
+    engine: publish.Engine, plan: publish.Plan | None, name: str, updates: dict[str, str],
+    extra: str = "", *, kind: str, status: str | None = None,
+    allow: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
+) -> None:
+    """Change a handoff that a command made. An edit of a person stays in the file.
+
+    Every check is about one look at the file, and it comes before the write. The plan is
+    applied after the write. So a refusal leaves the checkout as it was. The version to
+    publish never contains the edit. It and the file must both have the `status`. `allow`
+    gets both versions, and says if this change is still right.
+    """
+    if engine.busy:  # A commit of a person could be newer than the text that waited.
+        raise vaultlib.ToolError(engine.busy)
+    place, branch = _place(engine, name), engine.head()
+    changed = vaultlib.ToolError(
+        f"{place} changed during this command; read it, and try again", vaultlib.EXIT_CLASH)
+    if plan and plan.old != branch:
+        raise changed  # Somebody made a commit after the plan.
+    is_frozen = engine.freeze(branch)
+    if not engine.refresh():  # A commit of a person can be newer than the text that waited.
+        raise vaultlib.ToolError(
+            f"git cannot change the branch now, so {place} cannot be checked; try again")
+    start, branch = branch, engine.head()
+    plan = plan and engine.plan()
+    if not is_frozen and start != branch or plan and plan.old != branch:
+        raise changed  # A commit ended after the first look.
+    held = plan.held if plan else engine.held
+    if name in held:
+        raise vaultlib.ToolError(
+            engine.held_text(name, held[name]["reason"]), vaultlib.EXIT_CLASH)
+    present = engine.text(name)
+    arrives = plan is not None and engine.arrives(name, plan)
+    data = engine.text(name, plan) if arrives else present
+    metadata = read(place, data)
+    wrong_kind = vaultlib.ToolError(f"{place} is not a {kind} handoff")
+    if metadata.get("kind") != kind:
+        raise wrong_kind
+    vaultlib.require_clean(name, "the name of the handoff")
+    require_own(engine, plan, name)
+    base = engine.own_text(name, plan)
+    if arrives and not engine.has_version(name, present, plan):
+        raise changed  # Somebody saved the file after the plan.
+    published = read(place, base)
+    if published.get("kind") != kind:
+        raise wrong_kind
+    if status:
+        for version in (published, metadata):
+            require_status(place, version, status)
+    if allow and not allow(published, metadata):
+        return
+    text = _changed(place, data, updates, extra)
+    own = text if data == base else _changed(place, base, updates, extra)
+    records.require_clean("the handoff", own)
+    wrong = records.problems(name, own)
+    if wrong:
+        raise vaultlib.ToolError(f"{place} is not valid: {wrong[0]}")
+    if not engine.save(name, text, expected=present, own=own, plan=plan, place=branch):
+        raise changed
 
 
 def compare(metadata: dict[str, Any], folder: Path) -> tuple[str, list[str]]:
@@ -370,7 +456,7 @@ def compare(metadata: dict[str, Any], folder: Path) -> tuple[str, list[str]]:
             verdict = f"{name} differs"
             break
     lines = [
-        f"{name}: recorded {vaultlib.one_line(old)}, current {vaultlib.one_line(new)}"
+        f"{name}: recorded {records.shown(old)}, current {records.shown(new)}"
         for name, old, new in zip(
             ("repository", "branch", "commit"), recorded, current, strict=True)
     ]
@@ -379,28 +465,46 @@ def compare(metadata: dict[str, Any], folder: Path) -> tuple[str, list[str]]:
     return verdict, lines
 
 
-def run_pickup(options: argparse.Namespace) -> int:
-    settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-    vaultlib.require_enabled(settings)
-    here = Path.cwd()
-    if options.check:
-        path = find(settings, options.path)
-        metadata, _text = read(path)
-        if metadata.get("kind") != "session":
-            raise vaultlib.ToolError(f"{vaultlib.to_posix(path)} is not a session handoff")
-        verdict, lines = compare(metadata, here)
-        print("\n".join([verdict, *lines]))
-        return vaultlib.EXIT_OK
-    vaultlib.require_repository(settings, here)
-    agent = _one_line(options.by, "name of the agent")
-    with vaultlib.handoffs_lock(settings):
-        sync(settings)
-        path = find(settings, options.path)
-        require_state(path, read(path)[0], "session", "open")
-        change(path, {"status": "picked-up", "updated": _moment(_now()), "picked_up_by": agent})
-        print(vaultlib.to_posix(path))
-        print(vaultlib.commit_and_push(settings, [path], f"Pick up handoff {path.stem}"))
+def _check_pickup(settings: vaultlib.HandoffSettings, given: str) -> int:
+    name = name_of(settings, given)
+    path = settings.vault / FOLDER / name
+    place = f"{vaultlib.to_posix(settings.vault / FOLDER)}/{publish.safe_name(name)}"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        data = None
+    metadata = read(place, data)
+    if metadata.get("kind") != "session":
+        raise vaultlib.ToolError(f"{place} is not a session handoff")
+    verdict, lines = compare(metadata, Path.cwd())
+    print("\n".join([verdict, *lines]))
     return vaultlib.EXIT_OK
+
+
+def run_pickup(options: argparse.Namespace) -> int:
+    if options.check:
+        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+        vaultlib.require_enabled(settings)
+        return _check_pickup(settings, options.path)
+    with publish.nothing_saved():
+        agent = _one_line(options.by, "name of the agent")
+    return _change_session(options.path, "Pick up", "open", {
+        "status": "picked-up", "updated": _moment(_now()), "picked_up_by": agent})
+
+
+def _change_session(
+    given: str, verb: str, status: str, updates: dict[str, str], extra: str = ""
+) -> int:
+    """Move a session handoff from `status` to the next one, and publish it."""
+    with publish.nothing_saved():
+        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+        vaultlib.require_repository(settings, Path.cwd())
+    with publish.opened(settings) as engine:
+        with publish.nothing_saved():
+            plan, _reason = _plan_newer(engine)
+            name = name_of(settings, given)
+            change(engine, plan, name, updates, extra, kind="session", status=status)
+        return _publish_session(engine, name, verb)
 
 
 def _wiki_link(page: str) -> str:
@@ -411,21 +515,11 @@ def _wiki_link(page: str) -> str:
 
 
 def run_close(options: argparse.Namespace) -> int:
-    settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-    vaultlib.require_repository(settings, Path.cwd())
-    links = [f"- {_wiki_link(page)}" for page in options.promoted] or ["- None"]
-    with vaultlib.handoffs_lock(settings):
-        sync(settings)
-        path = find(settings, options.path)
-        require_state(path, read(path)[0], "session", "picked-up")
-        change(
-            path,
-            {"status": "closed", "updated": _moment(_now())},
-            "\n## Promoted\n\n" + "\n".join(links) + "\n",
-        )
-        print(vaultlib.to_posix(path))
-        print(vaultlib.commit_and_push(settings, [path], f"Close handoff {path.stem}"))
-    return vaultlib.EXIT_OK
+    with publish.nothing_saved():
+        links = [f"- {_wiki_link(page)}" for page in options.promoted] or ["- None"]
+    return _change_session(
+        options.path, "Close", "picked-up", {"status": "closed", "updated": _moment(_now())},
+        "\n## Promoted\n\n" + "\n".join(links) + "\n")
 
 
 def _plain_line(value: Any) -> str | None:
@@ -485,53 +579,113 @@ def run_body(state: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def run_handoffs(folder: Path, bot: str) -> list[tuple[Path, dict[str, Any]]]:
-    """Return the readable run handoffs of one bot, oldest first."""
-    found = []
-    for path in sorted((folder / "bots" / bot).glob("*.md")):
-        metadata, _body, _problem = vaultlib.load_frontmatter(path)
-        if metadata and metadata.get("type") == "handoff" and metadata.get("kind") == "run":
-            found.append((path, metadata))
+def _is_clean_name(name: str) -> bool:
+    return publish.safe_name(name) == vaultlib.one_line(name)
+
+
+def run_handoffs(
+    engine: publish.Engine, bot: str, plan: publish.Plan | None = None
+) -> dict[str, dict[str, Any]]:
+    """Return the readable run handoffs of one bot: the name and the frontmatter.
+
+    Who works on a handoff comes from the version of the tool. An old copy of the file
+    must not open or close it again. Only a person can close it earlier, in the file.
+    """
+    found = {}
+    for name in engine.names(f"bots/{bot}/", plan):
+        if not _is_clean_name(name):
+            _note(f"{FOLDER}/{publish.safe_name(name)} has a secret or personal data in its "
+                  "name, so no run gets it")
+            continue
+        # The file can go away at any moment.
+        metadata = records.read(engine.text(name, plan) or b"")[0]
+        if not metadata or metadata.get("type") != "handoff" or metadata.get("kind") != "run":
+            continue
+        base = records.read(engine.own_text(name, plan) or b"")[0]
+        if base and metadata.get("status") != "closed":
+            metadata |= {key: base.get(key) for key in ("status", "picked_up_by")}
+        found[name] = metadata
     return found
 
 
-def _relative(settings: vaultlib.HandoffSettings, path: Path) -> str:
-    return path.relative_to(settings.vault).as_posix()
+def _ended(engine: publish.Engine, bot: str, run_id: str, plan: publish.Plan | None) -> str | None:
+    """Return the handoff of a run that has ended, also when its file is gone or changed."""
+    prefix = f"bots/{bot}/"
+    texts = engine.versions(prefix)
+    texts += [(name, engine.text(name, plan) or b"") for name in engine.names(prefix, plan)]
+    for name, text in texts:
+        if str((records.read(text)[0] or {}).get("run_id")) == run_id:
+            return name
+    return None
 
 
-def _run_file(settings: vaultlib.HandoffSettings, bot: str, run_id: str) -> Path:
-    return settings.vault / RUNS_FOLDER / bot / f"{run_id}.json"
+def _name_missing(engine: publish.Engine, bot: str) -> None:
+    """Name each handoff that is not closed and whose file is gone. Nobody can read it."""
+    for name in dict(engine.versions(f"bots/{bot}/")):
+        if engine.text(name) is not None or name in engine.held:
+            continue
+        metadata = records.read(engine.own_text(name) or b"")[0] or {}
+        if metadata.get("status") in ("open", "picked-up"):
+            _note(f"{FOLDER}/{publish.safe_name(name)} is not closed, but its file is gone. "
+                  f"To get it back, run {engine.way_back(name)}")
 
 
-def read_run(settings: vaultlib.HandoffSettings, bot: str, run_id: str) -> dict[str, Any]:
-    """Return what start-run recorded for this run, or an empty dict."""
-    try:
-        data = json.loads(_run_file(settings, bot, run_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+def _run_files(engine: publish.Engine, bot: str, run_id: str) -> list[Path]:
+    """Return the two places of the run state. Every worktree finds the first one."""
+    return [
+        folder / bot / f"{run_id}.json"
+        for folder in (engine.store / "runs", engine.settings.vault / RUNS_FOLDER)]
 
 
-def write_run_record(
-    settings: vaultlib.HandoffSettings, bot: str, run_id: str, run: dict[str, Any]
-) -> None:
-    path = _run_file(settings, bot, run_id)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(run, indent=2) + "\n", encoding="utf-8")
-    except OSError as error:
-        # end-run finds the handoffs by their picked_up_by field, so it still works.
-        _note(f"cannot write {vaultlib.to_posix(path)}: {error.strerror}")
+def read_run(engine: publish.Engine, bot: str, run_id: str) -> dict[str, Any]:
+    """Return what start-run recorded for this run. An unknown run has empty lists."""
+    newest: dict[str, Any] = {"step": -1}
+    for path in _run_files(engine, bot, run_id):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("picked_up"), list):
+            # An older version wrote it, and printed the list.
+            names = [
+                name.removeprefix(f"{FOLDER}/") if isinstance(name, str) else name
+                for name in data["picked_up"]]
+            reason = data.get("no_prior_state")
+            data = {"step": 0, "vault_commit": data.get("vault_commit"), "reason": reason,
+                    "is_current": reason is None, "handoffs": names, "printed": names}
+        if _is_run_state(data) and data["step"] > newest["step"]:
+            newest = data
+    return {"vault_commit": None, "reason": None, "is_current": False, "handoffs": [],
+            "printed": []} | newest
 
 
-def _uncommitted(folder: Path, bot: str, runs: Sequence[Path]) -> list[Path]:
-    """Return the handoffs of the bot that an earlier run could not commit."""
-    names = vaultlib.run_git(
-        folder, "--literal-pathspecs", "ls-files", "-z", "--modified", "--others",
-        "--", f"bots/{bot}", *(f"{name}/.keep" for name in vaultlib.HANDOFF_ROOTS),
-    ).stdout.split("\0")
-    known = {*runs, *vaultlib.keep_files(folder)}
-    return [path for path in map(folder.joinpath, filter(None, names)) if path in known]
+def _is_run_state(data: dict[str, Any]) -> bool:
+    """Say if every part of a run state has the right form. A damaged copy is ignored."""
+    text = (str, type(None))
+    return (
+        type(data.get("step")) is int and isinstance(data.get("is_current"), bool)
+        and all(key in data and isinstance(data[key], text) for key in ("vault_commit", "reason"))
+        and all(
+            isinstance(data.get(key), list) and all(isinstance(name, str) for name in data[key])
+            for key in ("handoffs", "printed"))
+    )
+
+
+def write_run_state(
+    engine: publish.Engine, bot: str, run_id: str, run: dict[str, Any]
+) -> bool:
+    """Write the run state in both places. One of them is enough."""
+    run["step"] += 1
+    written = False
+    for path in _run_files(engine, bot, run_id):
+        try:
+            publish.replace_file(path, (json.dumps(run, indent=2) + "\n").encode())
+            written = True
+        except OSError as error:
+            _note(f"cannot write {vaultlib.to_posix(path)}: {error.strerror}")
+    return written
 
 
 def _master_commit(vault: Path) -> str | None:
@@ -544,34 +698,36 @@ def _master_commit(vault: Path) -> str | None:
 def _require_bot_run(
     settings: vaultlib.HandoffSettings, options: argparse.Namespace
 ) -> vaultlib.BotSettings:
+    # Both are in file names, messages, and commits. A refused value is never shown.
+    vaultlib.require_clean(options.bot, "the name of the bot")
+    vaultlib.require_clean(options.run_id, "the run ID")
     require_name(options.bot, "bot")
     require_name(options.run_id, "run ID")
     return vaultlib.require_bot(settings, options.bot)
 
 
 def write_run(
-    settings: vaultlib.HandoffSettings, bot: vaultlib.BotSettings,
+    engine: publish.Engine, bot: vaultlib.BotSettings,
     options: argparse.Namespace, run: dict[str, Any],
-) -> Path:
-    """Write the handoff of one bot run from its state file."""
-    folder = vaultlib.require_checkout(settings)
+) -> str:
+    """Write the handoff of one bot run from its state file. Return its name."""
+    # An ended run stays ended, also when the state file is wrong.
+    ended = _ended(engine, bot.name, options.run_id, None)
+    if ended:
+        raise vaultlib.ToolError(
+            f"run {options.run_id} already has the handoff {FOLDER}/{publish.safe_name(ended)}",
+            vaultlib.EXIT_CLASH)
     given = options.vault_commit
     if given is not None and not re.fullmatch(r"[0-9a-f]{7,40}", given):
         raise vaultlib.ToolError("--vault-commit must be a commit of 7 to 40 hex characters")
-    commit = run.get("vault_commit") or given or _master_commit(settings.vault)
+    commit = run["vault_commit"] or given or _master_commit(engine.settings.vault)
     if not commit:
         raise vaultlib.ToolError(
             "the vault has no origin/master; pass the commit of the run with --vault-commit"
         )
     state = read_state(options.state, options.allow_pattern)
-    if run.get("no_prior_state"):
-        state["summary"] += f"\n\nNote: {NO_PRIOR_STATE}: {run['no_prior_state']}."
-    for path, metadata in run_handoffs(folder, bot.name):
-        if str(metadata.get("run_id")) == options.run_id:
-            raise vaultlib.ToolError(
-                f"run {options.run_id} already has the handoff {vaultlib.to_posix(path)}",
-                vaultlib.EXIT_CLASH,
-            )
+    if run["reason"]:
+        state["summary"] += f"\n\nNote: {NO_PRIOR_STATE}: {run['reason']}."
     now = _now()
     fields = {
         "type": "handoff", "kind": "run", "title": f"{bot.name} run {options.run_id}",
@@ -582,158 +738,170 @@ def write_run(
     if options.allow_pattern:
         fields["allowed_patterns"] = sorted(set(options.allow_pattern))
     name = f"{now:%Y%m%dT%H%M%SZ}-{_slug(bot.name)}-{_slug(options.run_id)}.md"
-    return create(
-        settings, f"bots/{bot.name}/{name}", render(fields, run_body(state)),
-        options.allow_pattern,
-    )
-
-
-def pick_up_runs(
-    settings: vaultlib.HandoffSettings, bot: str, run_id: str
-) -> list[recall.Record]:
-    """Mark the handoffs that this run continues. Return them, oldest first."""
-    runs = run_handoffs(settings.vault / FOLDER, bot)
-    ended = {str(metadata.get("run_id")) for _path, metadata in runs}
-    picked = []
-    for path, metadata in runs:
-        status, reader = metadata.get("status"), str(metadata.get("picked_up_by"))
-        # A run that never wrote a handoff did not finish the work that it picked up.
-        if status == "open" or status == "picked-up" and reader not in ended:
-            picked.append(recall.build_record(_relative(settings, path), metadata, ""))
-            if status == "open" or reader != run_id:
-                updates = {
-                    "status": "picked-up", "updated": _moment(_now()), "picked_up_by": run_id,
-                }
-                try:
-                    change(path, updates)
-                except vaultlib.ToolError as error:
-                    _note(str(error))
-    return sorted(picked, key=lambda record: (record.created or "", record.path))
-
-
-def _lost_state(settings: vaultlib.HandoffSettings) -> str | None:
-    """Take the newer handoffs. Return why the state of the last run is not known."""
-    if not settings.auto_push:
-        return None  # The owner moves the branch, so this computer has the state.
-    problem = vaultlib.fetch_handoffs(settings)
-    if problem:
-        _note(f"could not reach the remote: {problem}")
-        return "fetch failed"
-    problem = vaultlib.take_newer(settings)
-    if problem:
-        # The local copy can be old. A new commit would only add to the conflict.
-        _note(
-            f"the handoffs on the remote have a conflict with this computer: {problem}. "
-            f"Repair it with `git -C {FOLDER} pull --rebase`"
-        )
-        return "conflict with the remote"
-    return None
+    name = f"bots/{bot.name}/{name}"
+    save_new(engine, name, records.render(fields, run_body(state)))
+    return name
 
 
 def run_start(options: argparse.Namespace) -> int:
     settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
     bot = _require_bot_run(settings, options).name
-    with vaultlib.handoffs_lock(settings):
-        return _start(settings, bot, options.run_id)
+    with publish.opened(settings, lambda: set_up(settings)) as engine:
+        return _start(engine, bot, options.run_id)
 
 
-def _start(settings: vaultlib.HandoffSettings, bot: str, run_id: str) -> int:
-    folder = set_up(settings)
-    lost = _lost_state(settings)
-    runs = run_handoffs(folder, bot)
-    if any(str(metadata.get("run_id")) == run_id for _path, metadata in runs):
+def _start(engine: publish.Engine, bot: str, run_id: str) -> int:
+    """Record, mark, and print the handoffs that this run continues, in this order.
+
+    So a stop at any point gives a handoff to this run or to the next one, and never to
+    none. A repeat gives the same list again.
+    """
+    _take_over_keep_files(engine)
+    plan, reason = _plan_newer(engine)
+    if _ended(engine, bot, run_id, plan):
         raise vaultlib.ToolError(
             f"run {run_id} of {bot} has ended; start with a new run ID, "
             f"for example {run_id}-2", vaultlib.EXIT_CLASH,
         )
-    run = read_run(settings, bot, run_id)
-    commit = run.get("vault_commit") or _master_commit(settings.vault)
-    if lost:
-        # A start that worked before keeps its list.
-        given = run.get("picked_up") or []
-        records = [
-            recall.build_record(name, metadata, "") for path, metadata in runs
-            if (name := _relative(settings, path)) in given
-        ]
-        records.sort(key=lambda record: (record.created or "", record.path))
-        if run.get("no_prior_state", lost) is None:
-            lost = None
-    else:
-        records = pick_up_runs(settings, bot, run_id)
+    if plan:
         try:
-            vaultlib.commit_and_push(
-                settings, _uncommitted(folder, bot, [path for path, _metadata in runs]),
-                f"Pick up handoffs of {bot} for run {run_id}",
-            )
+            engine.apply(plan)
         except vaultlib.ToolError as error:
+            reason = NOT_TAKEN
             _note(str(error))
-    names = [record.path for record in records]
-    write_run_record(settings, bot, run_id, {
-        "vault_commit": commit, "picked_up": names, "no_prior_state": lost,
-    })
-    if lost:
-        print(f"{NO_PRIOR_STATE}: {lost}")
-    invalid = sum(1 for _path in (folder / "bots" / bot).glob("*.md")) - len(runs)
-    print(recall.build_brief(
-        f"bot {bot}", [("Handoffs that this run continues, oldest first", records)], invalid,
-    ), end="")
-    print(vaultlib.json_text(
-        {"bot": bot, "run_id": run_id, "vault_commit": commit, "handoffs": names}
-    ))
+    runs = run_handoffs(engine, bot)
+    run = read_run(engine, bot, run_id)
+    run["vault_commit"] = run["vault_commit"] or _master_commit(engine.settings.vault)
+    known = [name for name in run["handoffs"] if _is_clean_name(name)]
+    names = list(known)
+    for name in names:
+        if name not in runs:
+            _note(f"{FOLDER}/{publish.safe_name(name)} is not here any more")
+    _name_missing(engine, bot)
+    if reason:
+        # A start that had the state before keeps its list, also an empty one.
+        run["reason"] = None if run["is_current"] else reason
+        write_run_state(engine, bot, run_id, run)
+    else:
+        names += [
+            name for name, metadata in runs.items()
+            if metadata.get("status") != "closed" and name not in names]
+        ready = run | {"reason": None, "is_current": True, "handoffs": names}
+        if write_run_state(engine, bot, run_id, ready):
+            run = ready
+            _mark_runs(engine, [name for name in names if name in runs], bot, run_id)
+        elif run["is_current"]:
+            names = known  # The earlier start of this run already has a record.
+        else:
+            # Without a record, nobody could say later who got these handoffs.
+            names, run["reason"] = [], "the run state cannot be written"
+    _print_start(engine, bot, run_id, run, {name: runs.get(name, {}) for name in names})
+    sys.stdout.flush()
+    write_run_state(engine, bot, run_id, run | {"printed": names})
     return vaultlib.EXIT_OK
 
 
-def close_runs(settings: vaultlib.HandoffSettings, bot: str, run_id: str) -> list[Path]:
-    """Close the handoffs that this run picked up."""
-    closed = []
-    for path, metadata in run_handoffs(settings.vault / FOLDER, bot):
-        if metadata.get("status") == "picked-up" and str(metadata.get("picked_up_by")) == run_id:
-            try:
-                change(path, {"status": "closed", "updated": _moment(_now())})
-            except vaultlib.ToolError as error:
-                _note(str(error))
-            else:
-                closed.append(path)
-    return closed
+def _mark_runs(
+    engine: publish.Engine, runs: list[str], bot: str, run_id: str
+) -> None:
+    """Mark the handoffs as picked up by this run, and publish them."""
+
+    def is_free(published: dict[str, Any], present: dict[str, Any]) -> bool:
+        if "closed" in (published.get("status"), present.get("status")):
+            return False
+        return published.get("status") == "open" or str(published.get("picked_up_by")) != run_id
+
+    for name in runs:
+        _change_run(engine, name, is_free, {
+            "status": "picked-up", "updated": _moment(_now()), "picked_up_by": run_id})
+    outcome = engine.publish([], f"Pick up handoffs of {bot} for run {run_id}")
+    for problem in outcome.problems + outcome.others:
+        _note(problem.text)
+
+
+def _change_run(
+    engine: publish.Engine, name: str,
+    allow: Callable[[dict[str, Any], dict[str, Any]], bool], updates: dict[str, str],
+) -> None:
+    """Change a run handoff when that is right. A problem never stops the bot."""
+    try:
+        change(engine, None, name, updates, kind="run", allow=allow)
+    except vaultlib.ToolError as error:
+        _note(str(error))
+
+
+def _print_start(
+    engine: publish.Engine, bot: str, run_id: str, run: dict[str, Any],
+    runs: dict[str, dict[str, Any]],
+) -> None:
+    listed = [
+        recall.build_record(f"{FOLDER}/{name}", metadata, "") for name, metadata in runs.items()]
+    listed.sort(key=lambda record: (record.created or "", record.path))
+    if run["reason"]:
+        print(f"{NO_PRIOR_STATE}: {run['reason']}")
+    invalid = len(engine.names(f"bots/{bot}/")) - len(run_handoffs(engine, bot))
+    print(recall.build_brief(
+        f"bot {bot}", [("Handoffs that this run continues, oldest first", listed)], invalid,
+    ), end="")
+    print(vaultlib.json_text({
+        "bot": bot, "run_id": run_id, "vault_commit": run["vault_commit"],
+        "handoffs": [record.path for record in listed],
+    }))
+
+
+def close_runs(engine: publish.Engine, bot: str, run_id: str, printed: list[str]) -> None:
+    """Close the handoffs that this run received and still holds."""
+    def is_held(published: dict[str, Any], _present: dict[str, Any]) -> bool:
+        return published.get("status") == "picked-up" and str(
+            published.get("picked_up_by")) == run_id
+
+    for name in run_handoffs(engine, bot):
+        if name in printed:
+            _change_run(engine, name, is_held, {"status": "closed", "updated": _moment(_now())})
 
 
 def run_end(options: argparse.Namespace) -> int:
     """Print one result line, which the bot copies to its pull request."""
     try:
-        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-        bot = _require_bot_run(settings, options)
-        with vaultlib.handoffs_lock(settings):
-            path = write_run(
-                settings, bot, options, read_run(settings, bot.name, options.run_id))
+        with publish.nothing_saved():
+            settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+            bot = _require_bot_run(settings, options)
+        with publish.opened(settings) as engine:
+            run = read_run(engine, bot.name, options.run_id)
+            with publish.nothing_saved():
+                name = write_run(engine, bot, options, run)
             # The new handoff exists now. Before this point the old ones stay picked up.
-            closed = close_runs(settings, bot.name, options.run_id)
-            outcome = vaultlib.commit_and_push(
-                settings, [path, *closed], f"Add handoff {path.stem}")
+            close_runs(engine, bot.name, options.run_id, run["printed"])
+            outcome = engine.publish([name], f"Add handoff {Path(name).stem}")
+            line = _report(outcome, settings, "end-run")
     except vaultlib.ToolError as error:
         print(f"handoff: FAILED (exit {error.code}) {vaultlib.one_line(str(error))}")
         raise
-    name = _relative(settings, path)
     if settings.auto_push:
-        print(f"handoff: pushed {name}")
+        print(f"handoff: pushed {FOLDER}/{name}")
     else:
-        print(f"handoff: written {name} ({outcome})")
+        print(f"handoff: {line.replace('written', f'written {FOLDER}/{name}', 1)}")
     return vaultlib.EXIT_OK
 
 
 def run_setup(_options: argparse.Namespace) -> int:
     settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-    vaultlib.require_enabled(settings)
-    with vaultlib.handoffs_lock(settings):
-        folder = set_up(settings)
-        try:
-            outcome = vaultlib.commit_and_push(
-                settings, vaultlib.keep_files(folder), "Create the handoffs branch"
-            )
-        except vaultlib.ToolError as error:
-            if error.code != vaultlib.EXIT_PUSH_FAILED:
-                raise
-            outcome = f"the push comes later: {error}"
-    print(f"{vaultlib.to_posix(folder)} is ready on branch {settings.branch}; {outcome}")
+    with publish.opened(settings, lambda: set_up(settings)) as engine:
+        ready = f"{vaultlib.to_posix(engine.folder)} is ready on branch {settings.branch}"
+        _take_over_keep_files(engine)
+        outcome = engine.publish(records.KEEP_FILES, "Create the handoffs branch")
+        if not settings.auto_push and settings.private_remote.strip():
+            outcome = outcome._replace(problems=publish.refused(settings))
+        code = outcome.code("setup")
+        if code == vaultlib.EXIT_OK and outcome.problems:
+            print(f"{ready}; the push comes later")
+            for problem in outcome.problems + outcome.others:
+                _note(problem.text)
+            return code
+        if outcome.problems:
+            details = "; ".join(problem.text for problem in outcome.problems)
+            raise vaultlib.ToolError(f"{ready}, but it is not published: {details}", code)
+        print(f"{ready}; {_report(outcome, settings, 'setup')}")
     return vaultlib.EXIT_OK
 
 

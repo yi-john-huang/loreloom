@@ -424,3 +424,9 @@ def make_bench_vault(root: Path) -> Path:
                     body=f"## Next action\n\n{action}\n"),
         )
     return root
+
+
+def commits(folder: Path, place: str = "HEAD") -> list[str]:
+    """Return each commit, without the empty commits of the tool, which stay local."""
+    listed = git(folder, "log", "--format=%T %an %s", place).splitlines()
+    return [commit for commit in listed if "Refuse a commit that started" not in commit]

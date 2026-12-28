@@ -360,7 +360,7 @@ class WriteSessionTests(HandoffCase):
 
     def test_a_control_character_never_breaks_the_frontmatter(self) -> None:
         for number, char in enumerate(("\x7f", "\x9b", "\x1b", "\ufeff", "\u2028")):
-            text = handoff.render({"type": "handoff", "title": f"a{char}b"}, "body\n")
+            text = handoff.records.render({"type": "handoff", "title": f"a{char}b"}, "body\n")
             self.assertEqual(frontmatter(text)["title"], f"a{char}b")
             self.assertNotIn(char, text.partition("\n---\n")[0])
             self.assertEqual(handoff._one_line(f"a{char}b", "title"), "a b", number)
@@ -496,6 +496,16 @@ class PickupTests(HandoffCase):
         other = make_repository(self.root / "notes")
         self.assertIn("notes", check("repository differs", cwd=other))
         check("repository differs", cwd=self.root)
+
+    def test_the_check_shows_each_value_on_one_short_line(self) -> None:
+        text = self.before.decode().replace(
+            'branch: "fix/parser"', 'branch: "' + "x" * 200 + '\\n\\e[31mred"')
+        self.path.write_text(text, encoding="utf-8")
+        self.before = self.path.read_bytes()
+        result = self.pickup("--check")
+        self.assertEqual(len(result.out.splitlines()), 4, result)
+        self.assertNotIn("\x1b", result.out)
+        self.assertIn("recorded " + "x" * 119 + "…", result.out)
 
     @staticmethod
     def commit_more(folder: Path) -> None:

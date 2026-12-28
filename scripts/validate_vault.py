@@ -36,6 +36,8 @@ except ImportError as exc:
     raise SystemExit(2) from exc
 
 vaultlib = importlib.import_module(f"{__package__}.vaultlib" if __package__ else "vaultlib")
+records = importlib.import_module(f"{__package__}.records" if __package__ else "records")
+normalize_yaml_scalars = records.normalize_yaml_scalars
 
 ROOT = Path(__file__).resolve().parent.parent
 MANAGED_ROOTS = (
@@ -63,9 +65,6 @@ WIKI_REVIEW_SECTION = "_review"
 WIKI_PAGE_SCHEMA_PATH = "schemas/wiki-page.schema.json"
 WIKI_INDEX_NAME = "index.md"
 WIKI_LOG_NAME = "log.md"
-HANDOFF_SCHEMA_PATH = "schemas/handoff.schema.json"
-# Root folder: the kind of its handoffs and the field that repeats the folder name.
-HANDOFF_FOLDERS = {"projects": ("session", "project"), "bots": ("run", "bot")}
 DIRECTORY_TYPES = {
     "Inbox": "inbox",
     "Sources": "source",
@@ -80,7 +79,7 @@ BASIC_REQUIRED_FIELDS = ("type", "title", "status")
 JEV_SIDECAR_DIRECTORY = (".loreloom", "jev")
 JEV_SCHEMA_PATH = "schemas/jev-advisory.schema.json"
 MAX_JEV_SIDECAR_BYTES = 1024 * 1024
-MAX_MESSAGE_CHARS = 300
+MAX_MESSAGE_CHARS = records.MAX_MESSAGE_CHARS
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
 WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\[\]]+?)\]\]")
 ASSET_EMBED_RE = re.compile(r"!\[\[([^\[\]]+?)\]\]")
@@ -208,17 +207,6 @@ def repository_skill_dirs() -> list[Path]:
         for path in skill_root.glob("*")
         if path.is_dir() and not is_git_ignored(path)
     )
-
-
-def normalize_yaml_scalars(value: Any) -> Any:
-    """Convert PyYAML date objects to the ISO strings stored in Markdown."""
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, dict):
-        return {key: normalize_yaml_scalars(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [normalize_yaml_scalars(item) for item in value]
-    return value
 
 
 def load_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -794,63 +782,26 @@ def handoff_paths() -> list[Path] | None:
     folder = ROOT / vaultlib.HANDOFFS_FOLDER
     if not folder.is_dir():
         return None
-    return sorted(path for name in HANDOFF_FOLDERS for path in (folder / name).rglob("*.md"))
+    return sorted(
+        path for name in records.HANDOFF_FOLDERS for path in (folder / name).rglob("*.md"))
 
 
 def handoff_errors() -> list[str]:
     """Check each handoff against its schema and its folder."""
-    import json
-
-    from jsonschema import SchemaError
-
-    paths = handoff_paths()
-    if not paths:
-        return []
-    try:
-        schema = json.loads((ROOT / HANDOFF_SCHEMA_PATH).read_text(encoding="utf-8"))
-        Draft202012Validator.check_schema(schema)
-        # One schema for each kind names the wrong field. The oneOf of both does not.
-        validators = {
-            kind: Draft202012Validator({"$defs": schema["$defs"], "$ref": f"#/$defs/{kind}"})
-            for kind, _field in HANDOFF_FOLDERS.values()
-        }
-    except (OSError, ValueError, KeyError, SchemaError):
-        return [f"{HANDOFF_SCHEMA_PATH}: missing or invalid handoff schema"]
-
     errors: list[str] = []
-    for path in paths:
+    for path in handoff_paths() or []:
         name = relative(path)
-        parts = path.relative_to(ROOT).parts
-        kind, field = HANDOFF_FOLDERS[parts[1]]
-        if len(parts) != 4:
-            errors.append(f"{name}: a handoff must be directly in {parts[1]}/<{field}>/")
+        try:
+            data = path.read_bytes()
+        except OSError as error:
+            errors.append(f"{vaultlib.one_line(name)}: cannot read file: {error.strerror}")
             continue
         try:
-            metadata, _body, problem = vaultlib.load_frontmatter(path)
-        except ValueError as error:  # A time such as month 13.
-            metadata, problem = None, f"invalid YAML: {error}"
-        if metadata is None:
-            errors.append(f"{name}: {problem}")
-            continue
-        metadata = normalize_yaml_scalars(metadata)
-        if metadata.get("kind") != kind:
-            errors.append(f"{name}: kind: a handoff in {parts[1]}/ must have kind '{kind}'")
-            continue
-        for other, rule in schema["$defs"][kind]["properties"].items():
-            if rule is False and other in metadata:
-                errors.append(f"{name}: {other}: a {kind} handoff does not have this field")
-        for violation in validators[kind].iter_errors(metadata):
-            if violation.validator is None:
-                continue  # A field of the other kind. Its violation has no field name.
-            place = ".".join(str(part) for part in violation.absolute_path)
-            errors.append(
-                f"{name}: {place or 'frontmatter'}: {violation.message[:MAX_MESSAGE_CHARS]}"
-            )
-        owner = metadata.get(field)
-        if isinstance(owner, str) and owner != parts[2]:
-            errors.append(f"{name}: {field}: must match the folder '{parts[2]}' (found '{owner}')")
-    # A handoff can hold text that a terminal obeys.
-    return [vaultlib.one_line(error) for error in errors]
+            found = records.problems(name.partition("/")[2], data, ROOT)
+        except vaultlib.ToolError as error:
+            return [str(error)]
+        errors.extend(f"{vaultlib.one_line(name)}: {problem}" for problem in found)
+    return errors
 
 
 def safe_asset_path(raw: str) -> Path | None:

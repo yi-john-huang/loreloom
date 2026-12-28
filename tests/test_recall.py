@@ -816,7 +816,7 @@ class SideEffectTests(RecallTestCase):
             "except SystemExit as stop:\n"
             "    assert stop.code == 0, stop.code\n"
             "top = {name.partition('.')[0] for name in sys.modules}\n"
-            "own = {'recall', 'handoff', 'install_agents', 'vaultlib', 'yaml', '_yaml', '__main__'}\n"
+            "own = {'recall', 'handoff', 'install_agents', 'publish', 'records', 'registry', 'results', 'sync', 'vaultlib', 'yaml', '_yaml', '__main__'}\n"
             "extra = {n for n in top - own - set(sys.stdlib_module_names)\n"
             "         if getattr(sys.modules.get(n), '__file__', None)}\n"
             "assert not extra, extra\n"

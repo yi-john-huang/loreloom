@@ -35,7 +35,7 @@ interval_hours = 24
 | `enabled` | `false` refuses every writer |
 | `auto_push` | `true` lets the tool commit and push handoffs. With `false`, the tool never runs `git commit` or `git push` |
 | `branch` | The branch that holds only handoffs. It cannot be `master` or `main` |
-| `private_remote` | The GitHub repository, as `owner/repository`, that you declare to be private. The tool pushes only when `origin` is this repository. The tool does not ask GitHub whether it is private |
+| `private_remote` | The repository that you declare to be private: `owner/repository` on github.com, or `git.example.com/team/repository` on another Git host. Add the port when it is not the standard one, such as `git.example.com:8443/team/repository`. The tool contacts only this repository. It does not ask the host whether the repository is private |
 | `repositories` | Names of the repositories whose coding sessions may write a handoff. The name has no owner. Letter case does not matter |
 | `bots.<name>` | One table for each bot that may write a handoff |
 | `routine` | The one routine of the bot |
@@ -51,7 +51,11 @@ uv run --locked python scripts/loreloom.py handoff setup
 
 The command checks out the handoffs branch at `Handoffs/` in the vault. That branch holds only handoffs. `master` ignores the folder, so a handoff never reaches `master` or a pull request.
 
-The tool pushes only when each address of `origin` is `private_remote` on `github.com`. An SSH host alias, such as `git@work:owner/repository.git`, does not pass, because the tool cannot see which host it means. `uv run --locked python scripts/doctor_vault.py` shows the result as `remote-privacy`.
+Before each fetch and each push, the tool compares every address of `origin` with `private_remote`. When one of them is another repository, the tool contacts nothing. It always refuses the public framework.
+
+- An SSH host alias, such as `git@work:owner/repository.git`, does not pass, because the tool cannot see which host it means. Use the real host name.
+- An entry in your SSH configuration for the real host name is accepted. It is your route to that host, and the tool does not check it.
+- `uv run --locked python scripts/doctor_vault.py` shows the result as `remote-privacy`.
 
 A bot name is a label, not an authentication. Everyone who can write to the vault can use the name of a bot.
 
@@ -89,7 +93,7 @@ A trial on 2026-12-27 on Linux passed with Claude Code 2.1.358 and Codex 0.180.0
 uv run --locked python scripts/loreloom.py recall brief --owner
 ```
 
-The brief lists the open session handoffs of every project, and one line for each bot. A bot that is more than 12 hours late shows `MISSED`. The brief reads the checkout on this computer and makes no network call. When a bot shows `MISSED`, run `git -C Handoffs pull --rebase` and look again. The `lint` skill reports the same bots.
+The brief lists the open session handoffs of every project, and one line for each bot. A bot that is more than 12 hours late shows `MISSED`. The brief reads the checkout on this computer and makes no network call. When a bot shows `MISSED`, run `loreloom sync` and look again. The `lint` skill reports the same bots.
 
 ## Commands
 
@@ -103,22 +107,68 @@ Each command below starts with `uv run --locked python scripts/loreloom.py`.
 | `handoff pickup <path> --by <agent>` | A coding agent, after the owner approves | Status `picked-up` |
 | `handoff close <path>` | A coding agent | Status `closed`, with the Wiki pages that took over lasting facts |
 | `handoff start-run`, `handoff end-run` | A bot | The state of the earlier runs, and the state for the next run |
+| `sync` | You | What waits is published, newer handoffs arrive, and a report names each file that is not shared |
+| `sync --keep mine <path>`, `sync --keep remote <path>` | You | A handoff that waits for a decision is resolved |
 
 | Exit status | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | The handoff exists, or the run has ended |
-| 2 | A wrong option, a wrong file, or no checkout |
+| 1 | The handoff exists, waits for a decision, or changed during the command. Or no command made it. Or the run has ended |
+| 2 | A wrong option, a wrong file, a wrong status, or no checkout |
 | 3 | The vault does not list the writer |
-| 4 | The text looks like a secret or personal data |
-| 5 | Not pushed: the remote is not the declared private repository, or the branch holds another change |
-| 6 | Not pushed: the remote gave no answer or has a conflict. The commit stays on this computer, and the next command pushes it |
+| 4 | A text looks like a secret or personal data |
+| 5 | The remote is not the declared private repository, or a commit that is not pushed holds something that is not a valid handoff |
+| 6 | The remote gave no answer, or the handoff has a conflict with a newer version |
 
-One command at a time changes the handoffs on a computer. A second one waits for up to 3 minutes. With `auto_push = false`, the commands use only the handoffs on this computer, and you move the branch yourself.
+The words of the result say where the handoff is:
 
-When two computers pick up the same run handoff, the status on the remote wins.
+| Words | The handoff is |
+|---|---|
+| `pushed to handoffs` | On the remote |
+| `written on this computer (auto_push is off)` | On this computer, as you set it |
+| `saved, not published: …` | On this computer. The next command publishes it when the reason is gone |
+| `not saved: …` | Nowhere. Nothing changed |
 
-A command can take newer handoffs while you have an edit that is not committed. The edit stays in the file when it has no conflict. When one edit has a conflict, the folder gets the newer state, and Git keeps all your edits in its stash. The command prints a note. To get the edits back, run `git -C Handoffs stash pop`.
+`sync` ends with 0 only when everything is shared. With exit status 2, it names a file that you edited, deleted, or added by hand.
+
+While a command runs, Git refuses your own commits in `Handoffs/` for a moment, and says that `index.lock` exists. Try again after the command. When a command was stopped by force, the next Loreloom command removes this lock. When another Git command holds the lock for more than 5 seconds, a new handoff is saved on this computer, and the next `loreloom sync` publishes it. `pickup` and `close` are refused then, and nothing changes. Try again when the other command has ended.
+
+One command at a time changes the handoffs on a computer. A second one waits for up to 3 minutes. With `auto_push = false`, the commands use only the handoffs on this computer and make no commit. Only `handoff setup` contacts the remote, and only when `private_remote` is set. You move the branch yourself.
+
+## Your own edits, and conflicts
+
+The tool commits only the text that a command wrote. An edit that you make in `Handoffs/` stays in the file. It is never committed, moved, or shared by a command. To share it, commit it by hand in `Handoffs/`, and then run `loreloom sync`.
+
+To take back a `pickup` or a `close` that is not shared yet, find its commit with `git -C Handoffs log origin/handoffs..HEAD`, run `git -C Handoffs revert <commit>`, and then run `loreloom sync`. An empty commit "Refuse a commit that started earlier" can be on top. It is a commit of the tool, and it is not the one to revert. Your later commit is your decision, so the tool does not publish its own text again. `git reset` does not do this: the tool still has the text, and publishes it.
+
+Newer handoffs arrive file by file. When the remote and this computer changed the same handoff, only that handoff waits for your decision. The file keeps your version, and every other handoff is shared as before. The message shows both versions and these two commands:
+
+| Command | Result |
+|---|---|
+| `loreloom sync --keep mine Handoffs/<path>` | The text that a command wrote here, or your commit, goes on top of the version on the remote |
+| `loreloom sync --keep remote Handoffs/<path>` | The file gets the version on the remote. An older version here is never shared later |
+
+- When only you wrote the version here, commit it by hand first. `--keep mine` shows the commands.
+- When you committed a version by hand, `--keep mine` publishes that commit only when your file shows the same text. Otherwise, the command asks you to commit the file first.
+- When you commit an older version of a handoff, `sync` publishes it. To delete a handoff everywhere, delete its file and commit that. `sync` does not publish a deletion while the file is still there.
+- A `git commit` whose editor was open during your decision, or while a stopped command was repaired, did not see the new version. Git refuses it with `cannot lock ref 'HEAD'`. Look at the file, and commit again. For this, the command adds an empty commit to the branch on this computer. It is normal that `git status` then shows one commit more than the remote.
+- When the remote changes again before your answer arrives, the handoff waits again.
+- The tool keeps replaced files and texts for 30 days in `.git/loreloom/moved/` of the vault, and replaced commits for 30 days under `refs/loreloom/before/`. No command pushes them.
+- When two computers pick up the same run handoff, the status on the remote wins, and no decision is necessary.
+- When two computers end the same bot run, the second record waits. The message shows how to drop it.
+- When you save a file in the same moment as a command, your bytes stay in the file or in `.git/loreloom/moved/`, and the command names them.
+
+## Before you update from an older version
+
+An older version could leave a handoff that is not committed, for example without a network. The new version does not take over such a file, because it cannot know who wrote it. So do this one time on each computer, before the update:
+
+```sh
+git -C Handoffs status --short
+git -C Handoffs add projects bots
+git -C Handoffs commit -m "Handoffs of the older version"
+```
+
+Read the list of the first command before you commit. After the update, `loreloom sync` publishes the commit. When an older version moved your edits to the Git stash, get them back first with `git -C Handoffs stash pop`.
 
 ## Secrets and personal data
 
@@ -129,6 +179,20 @@ The tool screens the whole handoff before it writes the file, and again before i
 | `api-key`, `private-key`, `jwt`, `national-id`, `card-number` | Never |
 | `email`, `phone` | With `--allow-pattern email` or `--allow-pattern phone`; the handoff records it in `allowed_patterns` |
 
-The screen also reads the commits that are not pushed yet. When a commit that you made by hand holds a secret, undo it with `git -C Handoffs reset --soft origin/handoffs`, remove the value, and run the command again.
+The screen also reads the commits that are not pushed yet, with every older version, every file name, and every commit message. When a commit that you made by hand holds a secret, close every open editor of `git commit` first. An open one could still finish after the undo. Then undo your commits that are not pushed, remove the value, and run the command again:
+
+```sh
+git -C Handoffs reset --soft "$(git -C Handoffs merge-base HEAD origin/handoffs)"
+```
+
+When this command says that `origin/handoffs` is not valid, or changes nothing, the remote has no commit in common with yours. Then undo all your commits. Your files stay:
+
+```sh
+git -C Handoffs update-ref -d HEAD
+```
+
+Do not use `reset --soft origin/handoffs` here. The remote can have newer handoffs, and your next commit by hand would then undo them.
+
+When a handoff that only waits holds the secret, `loreloom sync --keep remote Handoffs/<path>` drops it.
 
 The screen does not catch every secret. It knows common shapes only. Do not put a secret or personal data in a handoff.

@@ -543,6 +543,9 @@ def checkout_problem(settings: HandoffSettings) -> str | None:
                 "run `git rebase --abort` in that folder"
             )
         return f'it is on {branch or "no branch"}, not on "{settings.branch}"'
+    merge = git_path(folder, "MERGE_HEAD")
+    if merge is not None and merge.exists():
+        return "a merge in it did not finish; run `git merge --abort` in that folder, or commit it"
     return None
 
 
@@ -601,31 +604,9 @@ def handoffs_lock(settings: HandoffSettings) -> Iterator[None]:
         yield  # Closing the file ends the lock.
 
 
-def has_origin(folder: Path) -> bool:
-    return run_git(folder, "remote", "get-url", "origin").returncode == 0
-
-
-def fetch_handoffs(settings: HandoffSettings) -> str | None:
-    """Fetch the handoffs branch. Return the reason when the remote gives no answer.
-
-    A remote without the branch is a normal answer.
-    """
-    vault, branch = settings.vault, settings.branch
-    if not has_origin(vault):
-        return None
-    listed = run_git(
-        vault, "ls-remote", "--heads", "origin", f"refs/heads/{branch}",
-        seconds=NETWORK_SECONDS,
-    )
-    if listed.returncode:
-        return git_message(listed)
-    if not listed.stdout.strip():
-        return None
-    fetched = run_git(
-        vault, "fetch", "--quiet", "origin",
-        f"+refs/heads/{branch}:refs/remotes/origin/{branch}", seconds=NETWORK_SECONDS,
-    )
-    return git_message(fetched) if fetched.returncode else None
+def _publish() -> Any:
+    """Return the publishing module. It imports this one, so the import comes late."""
+    return importlib.import_module(f"{__package__}.publish" if __package__ else "publish")
 
 
 PUSH_TRIES = 3
@@ -657,249 +638,12 @@ def _names(result: subprocess.CompletedProcess[str]) -> list[str]:
     return [name for name in result.stdout.split("\0") if name]
 
 
-class Change(NamedTuple):
-    """One file that a commit or the index adds, changes, or deletes."""
-
-    name: str
-    mode: str
-    blob: str
-
-
-# The settings of the owner must not hide a commit from the check. `log.diffMerges` is
-# stronger than `-m`.
-_WHOLE_LOG = (
-    "-c", "log.showRoot=true", "-c", "log.diffMerges=separate",
-    "-c", "log.showSignature=false",
-)
-_RAW_CHANGE_RE = re.compile(r":[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) [A-Z][0-9]*")
-
-
-def _changes(folder: Path, *arguments: str) -> list[Change] | None:
-    """Read the output of `git diff` or `git log`, or return None when that fails."""
-    result = run_git(
-        folder, *_WHOLE_LOG, *arguments, "--raw", "-z", "--no-abbrev", "--no-renames",
-        "--ignore-submodules=none",
-    )
-    if result.returncode:
-        return None
-    changes = []
-    parts = iter(result.stdout.split("\0"))
-    for part in parts:
-        facts = part.lstrip("\n")  # `git log` puts a line break between two commits.
-        if not facts:
-            continue
-        found = _RAW_CHANGE_RE.fullmatch(facts)
-        name = next(parts, "")  # A name can hold a line break.
-        if not found or not name:
-            return None
-        changes.append(Change(name, *found.groups()))
-    return changes
-
-
-def _unpushed_range(settings: HandoffSettings, folder: Path) -> str | None:
-    """Name the commits that the remote does not have, or None without a commit."""
-    if run_git(folder, "rev-parse", "--verify", "--quiet", "HEAD").returncode:
-        return None
-    remote = f"refs/remotes/origin/{settings.branch}"
-    known = run_git(folder, "rev-parse", "--verify", "--quiet", remote).returncode == 0
-    return f"{remote}..HEAD" if known else "HEAD"
-
-
-def _allowed_patterns(text: str) -> list[str]:
-    metadata, _body, _error = parse_frontmatter(text)
-    allowed = (metadata or {}).get("allowed_patterns")
-    if not isinstance(allowed, list):
-        return []
-    return [name for name in PERSONAL_CATEGORIES if name in allowed]
-
-
-def _check_push(settings: HandoffSettings, folder: Path, paths: Iterable[Path]) -> list[str]:
-    """Refuse a commit that would carry anything but clean handoffs to a private remote."""
-
-    def refuse(reason: str) -> ToolError:
-        return ToolError(f"not pushed: {reason}", EXIT_PUSH_SCOPE)
-
-    problem = checkout_problem(settings)
-    if problem:
-        raise refuse(f"cannot use {to_posix(folder)}: {problem}")
-    names = []
-    for path in paths:
-        name = handoff_name(folder, path)
-        if name is None:
-            raise refuse(f"{to_posix(path)} is not a file under projects/ or bots/")
-        names.append(name)
-    staged = _changes(folder, "diff", "--cached")
-    unpushed = _unpushed_range(settings, folder)
-    committed = _changes(folder, "log", "-m", "--format=", unpushed) if unpushed else []
-    if staged is None or committed is None:
-        raise refuse(f"git cannot list the changes in {to_posix(folder)}")
-    texts = {}
-    for change in staged + committed:
-        if not _in_scope(change.name):
-            raise refuse(
-                f"the branch {settings.branch} holds a change outside projects/ and "
-                f"bots/: {one_line(change.name)}"
-            )
-        if change.mode == "000000":
-            continue  # The file is deleted.
-        if change.mode not in ("100644", "100755"):
-            raise refuse(f"{one_line(change.name)} is a link or a repository, not a file")
-        place = one_line(change.name)
-        if change in committed:
-            place += " in a commit that is not pushed"
-        blob = run_git(folder, "cat-file", "blob", change.blob)
-        if blob.returncode:
-            raise refuse(f"git cannot read {place}: {git_message(blob)}")
-        texts[place, change.blob] = blob.stdout
-    for name in names:
-        texts[name, ""] = (folder / name).read_text(encoding="utf-8", errors="replace")
-    for (place, _blob), text in texts.items():
-        require_clean(text, place, _allowed_patterns(text))
-    doctor = importlib.import_module(
-        f"{__package__}.doctor_vault" if __package__ else "doctor_vault"
-    )
-    privacy = doctor._origin_check(settings.vault, folder)
-    if privacy.status != "PASS":
-        raise refuse(
-            f"the {privacy.name} check does not pass: {privacy.detail}. "
-            f"See private_remote in {settings.place}"
-        )
-    return names
-
-
-def _change_git(folder: Path, *arguments: str) -> None:
-    """Run a git command that writes. Wait while another session holds the lock."""
-    for attempt in range(LOCK_TRIES):
-        result = run_git(folder, *arguments)
-        if not result.returncode:
-            return
-        if "index.lock" not in result.stderr or attempt == LOCK_TRIES - 1:
-            break
-        time.sleep(LOCK_WAIT)
-    raise ToolError(f"the handoff is not committed: {git_message(result)}", EXIT_PUSH_FAILED)
-
-
-def keep_files(folder: Path) -> list[Path]:
-    """Return the empty files that keep projects/ and bots/ in the branch."""
-    paths = [folder / name / ".keep" for name in HANDOFF_ROOTS]
-    return [path for path in paths if path.is_file()]
-
-
-def _rebase(folder: Path, *arguments: str) -> str | None:
-    result = run_git(
-        folder, *NO_HOOKS, "-c", "rebase.autoStash=true", "-c", "commit.gpgSign=false",
-        "rebase", "--quiet", *arguments,
-    )
-    if result.returncode:
-        run_git(folder, "rebase", "--abort")
-        return git_message(result)
-    return None
-
-
-def _stash(folder: Path) -> str:
-    return run_git(folder, "rev-parse", "--verify", "--quiet", "refs/stash").stdout.strip()
-
-
-def _keep_edits(folder: Path, old_stash: str) -> str | None:
-    """Move the unsaved edits to the stash when one has a conflict with a newer handoff.
-
-    Git reports a rebase with such a conflict as a success, and it keeps every unsaved
-    edit in the stash. But it leaves a half-merged folder, in which no later command
-    could commit. Return the reason when the folder cannot get the newer state.
-    """
-    if not run_git(folder, "ls-files", "--unmerged").stdout:
-        return None
-    if _stash(folder) in ("", old_stash):
-        return "git did not keep the unsaved edits in its stash; repair the folder by hand"
-    result = run_git(folder, *NO_HOOKS, "reset", "--quiet", "--hard", "HEAD")
-    if result.returncode:
-        return git_message(result)
-    edits = _names(run_git(
-        folder, "diff", "--name-only", "--no-renames", "-z", "refs/stash^1", "refs/stash"))
-    print(
-        "note: an unsaved edit has a conflict with a newer change on the remote. The folder "
-        f"has the newer state. Each unsaved edit is in the stash: {one_line(', '.join(edits))}. "
-        f"To get them back, run `git -C {HANDOFFS_FOLDER} stash pop`.",
-        file=sys.stderr,
-    )
-    return None
-
-
-def take_newer(settings: HandoffSettings) -> str | None:
-    """Put the fetched commits below the local ones. Return the reason when it fails."""
-    folder = settings.vault / HANDOFFS_FOLDER
-    remote = f"refs/remotes/origin/{settings.branch}"
-    if run_git(folder, "rev-parse", "--verify", "--quiet", remote).returncode:
-        return None
-    for path in keep_files(folder):
-        name = path.relative_to(folder).as_posix()
-        if run_git(folder, "ls-files", "--error-unmatch", name).returncode:
-            path.unlink()  # Git refuses to write over a file that it does not know.
-    if run_git(folder, "rev-parse", "--verify", "--quiet", "HEAD").returncode:
-        result = run_git(folder, *NO_HOOKS, "merge", "--quiet", "--ff-only", remote)
-        return git_message(result) if result.returncode else None
-    old_stash = _stash(folder)
-    problem = _rebase(folder, remote)
-    if problem:
-        # Two computers can pick up the same run handoff. The status on the remote
-        # wins, so that one bot does not stop until the owner repairs the branch.
-        # During a rebase, "ours" is the remote side.
-        changed = _changes(folder, "log", "-m", "--format=", f"{remote}..HEAD")
-        if changed and all(change.name.startswith("bots/") for change in changed):
-            problem = _rebase(folder, "--strategy-option=ours", remote)
-    return problem or _keep_edits(folder, old_stash)
-
-
-def _push(settings: HandoffSettings, folder: Path) -> str:
-    """Push the unpushed commits. Put them on top of newer ones when needed."""
-    branch = settings.branch
-
-    def failed(reason: str) -> ToolError:
-        return ToolError(
-            f"the handoff is committed on this computer but not pushed: {reason}. "
-            "The next handoff command pushes it.",
-            EXIT_PUSH_FAILED,
-        )
-
-    unpushed = _unpushed_range(settings, folder)
-    if not unpushed or run_git(folder, "rev-list", "--count", unpushed).stdout.strip() == "0":
-        return "nothing to push"
-    for attempt in range(1, PUSH_TRIES + 1):
-        # The upstream lets the owner run `git pull` in the checkout.
-        result = run_git(
-            folder, *NO_HOOKS, "push", "--quiet", "--set-upstream", "--no-follow-tags",
-            "origin", f"refs/heads/{branch}:refs/heads/{branch}", seconds=NETWORK_SECONDS,
-        )
-        if not result.returncode:
-            return f"pushed to {branch}"
-        newer = "[rejected]" in result.stderr or "cannot lock ref" in result.stderr
-        if not newer or attempt == PUSH_TRIES:
-            break
-        problem = fetch_handoffs(settings)
-        if problem:
-            raise failed(problem)
-        problem = take_newer(settings)
-        if problem:
-            raise failed(f"a conflict with a newer handoff on the remote; {problem}")
-    raise failed(git_message(result))
-
-
 def commit_and_push(settings: HandoffSettings, paths: Iterable[Path], message: str) -> str:
-    """Commit the given handoffs and push every unpushed one. Return what happened.
+    """Publish the given files and every record that waits. Return what happened.
 
-    This is the only code that runs `git commit` or `git push`. It works only in the
-    handoffs checkout, and only when the vault turns auto_push on. Every check comes
-    before the first change. Without paths it pushes the commits of an earlier call.
+    The caller holds the lock. Every check comes before the first change.
     """
-    if not settings.auto_push:
-        return "not pushed: auto_push is off"
-    folder = settings.vault / HANDOFFS_FOLDER
-    names = _check_push(settings, folder, paths)
-    if names:
-        _change_git(folder, "--literal-pathspecs", "add", "--force", "--", *names)
-    if run_git(folder, "diff", "--cached", "--quiet", "--no-ext-diff").returncode:
-        _change_git(folder, *NO_HOOKS, "commit", "--quiet", "--no-gpg-sign", "--message", message)
-    return _push(settings, folder)
+    return _publish().publish_files(settings, paths, message)
 
 
 def handoff_guard(vault: Path) -> list[str]:

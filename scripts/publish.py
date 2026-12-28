@@ -515,7 +515,9 @@ class Engine:
             return has(value, text=str, blob=str, heads=list, texts=list, made=bool,
                        seen=text) and all(
                 isinstance(head, text) for head in value["heads"] + value["texts"]
-            ) and re.fullmatch(r"[0-9a-f]*", value["seen"] or "") is not None
+            ) and all(  # Version 1 had no `place` at first.
+                isinstance(commit, text) and re.fullmatch(r"[0-9a-f]*", commit or "")
+                for commit in (value["seen"], value.get("place")))
 
         def is_held(value: Any) -> bool:
             return has(value, reason=str, remote=text, text=text)
@@ -666,8 +668,6 @@ class Engine:
     def _ended(self) -> tuple[list[str], list[str]]:
         """Return the saved texts and the held records that have no meaning any more."""
         head, remote = self.tree(self.head()), self.tree(self.remote())
-        committed = {(change.name, change.blob) for change in self._unpushed(
-            self.remote(), self.head())} if self._saved and self.settings.auto_push else set()
         ended = []
         for name, entry in self._saved.items():
             now = _blob_of(head, name)
@@ -675,7 +675,7 @@ class Engine:
             done = now == entry["blob"] and (not self.settings.auto_push or there == now)
             # `_protect` decides about a commit that could be without this text.
             # After a commit with this text, each other version is a later decision.
-            known = [] if (name, entry["blob"]) in committed else [
+            known = [] if self._was_committed(name, entry) else [
                 *entry["heads"], *entry["texts"]]
             foreign = name not in self._state["open"] and now not in (entry["blob"], *known)
             # The person removed a new record. A commit can still have an earlier text of it.
@@ -696,6 +696,20 @@ class Engine:
             # The next commit of a person would publish another version in the index.
             and staged.get(name) == source.get(name)]
         return ended, settled
+
+    def _was_committed(self, name: str, entry: dict[str, Any]) -> bool:
+        """Say if a commit got this text after the save. A person can have made it."""
+        if not self.settings.auto_push:
+            return False
+        # An older commit can have the same text, and somebody can have taken it back. That is
+        # true for the commits here, and for those of the remote that the text has seen.
+        place, seen = entry.get("place", self.remote()), entry["seen"]
+        if place is not None and self._commit(place) is None:
+            place = self.remote()
+        if seen is not None and self._commit(seen) is None:
+            seen = None
+        return any((change.name, change.blob) == (name, entry["blob"])
+                   for change in self._unpushed(place, self.head(), seen))
 
     def _clean_index(self) -> None:
         """Replace staged versions that no person wants, as soon as the index is free.
@@ -1057,7 +1071,8 @@ class Engine:
         `heads` are versions of the branch, and `texts` are earlier texts that waited.
         `place` is where the branch was when the caller read the record. `made` says that this
         tool made a commit with the text. `seen` is the last commit of the remote whose
-        version the text has. Only the changes after it are news for the text.
+        version the text has. Only the changes after it are news for the text. `place` in the
+        entry says which commits came after the save.
         """
         place = self.head() if place == "" else place
         last = self._saved.get(name) or {
@@ -1067,7 +1082,7 @@ class Engine:
         return {
             "text": text, "blob": blob, "heads": list(dict.fromkeys([*last["heads"], head])),
             "texts": [text for text in dict.fromkeys(texts) if text != blob], "made": False,
-            "seen": last["seen"]}
+            "seen": last["seen"], "place": place}
 
     def adopt(self, name: str, text: str) -> None:
         """Record the text of a file that the caller wrote itself."""
@@ -1261,7 +1276,7 @@ class Engine:
             held.pop(name, None)
             saved[name] = {
                 "text": text, "blob": self._blob(name, text.encode()), "texts": [], "made": False,
-                "seen": base,
+                "seen": base, "place": base,
                 "heads": [_blob_of(theirs, name)]}
 
         def hold(name: str, reason: str = CONFLICT) -> None:
@@ -1381,7 +1396,22 @@ class Engine:
         if not {there, *versions} <= set(own):
             return False
         places = [own.index(version) for version in [*versions, there]]
-        return places == sorted(places)
+        return places == sorted(places) and not self._had(name, seen, versions)
+
+    def _had(self, name: str, commit: str | None, versions: Iterable[str]) -> bool:
+        """Say if the history of a commit has one of these versions of a record.
+
+        Then the version did not arrive late: somebody went back to it.
+        """
+        if commit is None:
+            return False
+        changes = _changes(
+            self.folder, "log", "-m", "--full-history", "--format=", commit, paths=[name])
+        if changes is None:
+            raise vaultlib.ToolError(
+                f"git cannot list the changes in {vaultlib.to_posix(self.folder)}",
+                vaultlib.EXIT_PUSH_FAILED)
+        return bool({change.blob for change in changes} & set(versions))
 
     def _remote_changes(self, since: str | None, base: str | None) -> list[Change]:
         """Return each change that came to the remote after a commit, the oldest first.
@@ -1420,12 +1450,15 @@ class Engine:
             found.append((files, message.decode("utf-8", "replace").strip()))
         return found
 
-    def _unpushed(self, base: str | None, old: str | None) -> list[Change]:
-        """Return each change in each commit that the remote does not have."""
+    def _unpushed(
+        self, base: str | None, old: str | None, seen: str | None = None
+    ) -> list[Change]:
+        """Return each change in each commit that `base` and `seen` do not have."""
         if old is None:
             return []
         changes = _changes(
-            self.folder, "log", "-m", "--format=", f"{base}..{old}" if base else old)
+            self.folder, "log", "-m", "--format=", old,
+            *(f"^{commit}" for commit in (base, seen) if commit))
         if changes is None:
             raise vaultlib.ToolError(
                 f"git cannot list the changes in {vaultlib.to_posix(self.folder)}",

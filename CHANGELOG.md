@@ -35,6 +35,8 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - A gate in `scripts/check_local.sh` fails when `master` tracks a handoff, or when a vault with handoffs off holds their branch.
 - `loreloom install` connects Claude Code and Codex on one computer to the vault. It links the `recall`, `handoff`, and `pickup` skills, writes a `loreloom` launcher that works from every folder, records the path of the vault, and adds one session hook to the settings of each agent. It keeps every file and hook that it did not make, and `--uninstall` removes only its own unchanged items. See `docs/HANDOFFS.md`.
 - `scripts/session_hook.py` shows the brief of a listed repository when a session starts. In every other repository, and after an error, it prints nothing.
+- `private_remote` accepts a repository on another Git host, such as `git.example.com/team/repository`, also with a port. HTTPS and SSH addresses of one repository count as the same repository.
+- `loreloom sync` publishes what waits, takes newer handoffs, and names each file that is not shared. `--keep mine` and `--keep remote` resolve a handoff that has a conflict.
 - `scripts/run_tests.py`, which runs the unit tests in the project environment from any Python 3.
 
 ### Changed
@@ -50,8 +52,33 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - Renamed the default branch from `main` to `master`.
 - Routed bounded source extraction and classification to Luna High while retaining Terra Max for knowledge distillation.
 
+- A handoff command commits only text that a command wrote. It uses low-level Git commands with a private index, so a staged, unstaged, or untracked edit of a person stays where it is and stops nothing. The Git stash and `git rebase` are not used any more. **Before you update a vault with `auto_push`, commit the handoffs that an older version left uncommitted**; see `docs/HANDOFFS.md`.
+- A conflict holds only the handoff that has it. All other handoffs are shared as before.
+- A `git commit` that was open during a decision, or during the repair of a stopped command, cannot undo a newer version. The command moves the branch by an empty local commit, so Git refuses the open one.
+- `sync` publishes the deletion of a handoff only when its file is gone too.
+- Every write command says where the handoff is: `pushed to …`, `written on this computer`, `saved, not published`, or `not saved`. The exit statuses keep their meaning.
+- `start-run` lists every handoff that no run has closed, records the list before it marks one, and gives the same list again after a stop, without a network, and in another worktree. `end-run` closes only handoffs that the run received.
+
+  These present tests have a new result:
+
+  | Test | New result | Reason |
+  |---|---|---|
+  | `setup` fetches without a declared remote (`SetupTests`) | It contacts only a declared remote | No contact without a check |
+  | `setup` with a refused remote exits 0 | The checkout exists, and the exit status is 5 | The person sees that nothing is shared |
+  | `start-run` with a refused remote lists the local handoff | `no prior state: the remote is refused` | The local state can be old |
+  | A staged file, link, or repository outside the record folders stops the push | It stays, and it stops nothing | Only text of the tool is committed |
+  | The push tests write plain text files | They write valid handoffs | Each record is checked before a push |
+  | A conflict in a session handoff that is committed by hand gives exit 6 | An invalid handoff in a commit gives exit 5 first | Each record is checked before a push |
+  | An edit with a conflict moves all edits to the stash | Only that handoff is held | One conflict must not move other work |
+  | After a conflict of the own handoff, `HEAD` keeps the local commit | `HEAD` has the version of the remote. The file keeps the local text, and the old commit stays under `refs/loreloom/before/` | One record must not stop the others |
+  | `start-run` marks run handoffs that somebody wrote by hand | It lists them with a warning until a person commits them | A command commits only its own records |
+
 ### Fixed
 
+- Before each fetch, the tool checks the addresses of `origin`. Earlier, it checked them only before a push.
+- `scripts/check_local.sh` does not print the address of `origin` any more, because it can hold a token.
+- A pickup of a handoff whose status covers two lines is refused. Earlier, it wrote a wrong status.
+- A handoff that has a frontmatter field two times is reported, also when one name has quotes. Earlier, YAML used the last one, and no tool said so.
 - A page with an impossible date, such as month 13, no longer stops `recall` or the validator. Both tools name the page and continue.
 
 ### Removed

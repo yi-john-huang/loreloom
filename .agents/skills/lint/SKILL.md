@@ -24,7 +24,7 @@ Produce one report on the state of the Wiki. Change nothing during the report pa
 
    Add `--stale-days <N>` when the owner wants a different age limit. The default is 180 days.
 
-   When the vault uses handoffs, the report also names each bot that missed a run. It reads the checkout on this computer. When a bot is named, run `git -C Handoffs pull --rebase` and then run the report again, because the newest handoff can still be on the remote.
+   When the vault uses handoffs, the report also names each bot that missed a run. It reads the checkout on this computer. When a bot is named, run `uv run --locked python scripts/loreloom.py sync` and then run the report again, because the newest handoff can still be on the remote. This command takes newer handoffs and publishes the ones that wait. It changes no Wiki page.
 4. Read each page that the report lists under contradictions or under reviewed pages that fail the auto-accept rule. Confirm the finding and note the two claims and their sources.
 5. Search `log.md` for `Needs review:` lines and for `review` entry headings, with line numbers. An item is still open when no later `review` entry names the same page.
 6. Write the report in this order. Give exact paths.

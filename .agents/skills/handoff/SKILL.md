@@ -34,7 +34,7 @@ Use this section when a person works with you on a repository.
    ```
 
    Add `--project <name>` when the project has another name than the repository.
-5. Give the owner the path that the tool prints, and the line that says whether it was pushed.
+5. Give the owner the path that the tool prints, and the line that says where the handoff is: `pushed to handoffs`, `written on this computer`, or `saved, not published`.
 
 ## Bot run
 
@@ -48,18 +48,22 @@ Use this section when you are a bot and no person watches the run. [docs/BOT_RUN
    loreloom handoff end-run --bot my-bot --run-id 2026-12-27 --state .loreloom/run-state.json
    ```
 
-4. Put the whole result line, which starts with `handoff:`, in the text of the pull request, word for word. Do this also when the line says `FAILED` or `not pushed`.
+4. Put the whole result line, which starts with `handoff:`, in the text of the pull request, word for word. Do this also when the line says `FAILED`, `saved, not published`, or `not saved`.
 
 ## When the tool refuses
 
+The message says first if the handoff is on this computer. `not saved` means that nothing changed. `saved, not published` means that the file is on this computer, and that the remote does not have it.
+
 | Exit status | Meaning | Do this |
 |---|---|---|
-| 1 | The handoff exists | Do not replace it. Use a new title or a new run ID |
+| 1 | The handoff exists, waits for a decision, or changed during the command. Or no command made it. Or the run has ended | Do not replace it. Use a new title or a new run ID. When it waits for a decision, give the owner the commands in the message |
 | 2 | A wrong option, a missing section, or no checkout | Correct what the message names |
 | 3 | The vault does not list this repository or bot | Stop. Only the owner changes the list |
-| 4 | The text looks like a secret or personal data | Remove the value. Use `--allow-pattern email` or `--allow-pattern phone` only when the owner agrees |
-| 5 | The remote is not the declared private repository | Tell the owner. The file stays on this computer |
-| 6 | The push failed | Tell the owner. The next handoff command pushes the commit |
+| 4 | A text looks like a secret or personal data | With `not saved`, remove the value from your draft. Use `--allow-pattern email` or `--allow-pattern phone` only when the owner agrees. With `saved, not published`, an earlier handoff holds the value: tell the owner |
+| 5 | The remote is not the declared private repository, or a commit that is not pushed holds something that is not a valid handoff | Tell the owner. The file stays on this computer |
+| 6 | The remote gave no answer, Git could not publish, or the handoff has a conflict with a newer version | Tell the owner. The next handoff command or `loreloom sync` publishes it when the reason is gone. A conflict waits for the decision of the owner |
+
+Never run `loreloom sync --keep mine` or `--keep remote` without the owner. The choice between two versions is a decision of the owner.
 
 ## Rules
 

@@ -17,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import handoff  # noqa: E402
 import install_agents  # noqa: E402
 import recall  # noqa: E402
+import sync  # noqa: E402
 import vaultlib  # noqa: E402
 
 
@@ -25,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     recall.add_commands(commands)
     handoff.add_commands(commands)
+    sync.add_commands(commands)
     install_agents.add_commands(commands)
     return parser
 

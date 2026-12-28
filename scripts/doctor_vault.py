@@ -20,10 +20,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
-PUBLIC_FRAMEWORK = ("github.com", "yi-john-huang/loreloom")
 APPROVAL_PRIVATE_KEY_ENV = "LORELOOM_APPROVAL_PRIVATE_KEY"
 APPROVAL_PUBLIC_KEY_NAME = "approval-public-key.pem"
 APPROVAL_PUBLIC_KEY_DIGEST_NAME = "approval-public-key.sha256"
@@ -49,65 +47,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _load(name: str):
+    """Import a module of this folder, or return None when a dependency is missing."""
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            return importlib.import_module(f"{__package__}.{name}" if __package__ else name)
+        except (ImportError, SystemExit):
+            return None
+
+
 def normalize_github_remote(value: str) -> tuple[str, str] | None:
-    """Return a canonical GitHub host/repository pair for supported Git transports."""
-    raw = value.strip().rstrip("/")
-    host: str
-    repository: str
-
-    scp_match = re.fullmatch(r"git@([^:/\s]+):([^/\s]+/[^/\s]+)", raw)
-    if scp_match:
-        host, repository = scp_match.groups()
-    elif raw.startswith("https://"):
-        try:
-            parsed = urlparse(raw)
-            port = parsed.port
-        except ValueError:
-            return None
-        if (
-            parsed.scheme != "https"
-            or parsed.username is not None
-            or parsed.password is not None
-            or port is not None
-            or parsed.query
-            or parsed.fragment
-        ):
-            return None
-        host = parsed.hostname or ""
-        repository = parsed.path.lstrip("/")
-    elif raw.startswith("ssh://"):
-        try:
-            parsed = urlparse(raw)
-            port = parsed.port
-        except ValueError:
-            return None
-        if (
-            parsed.scheme != "ssh"
-            or parsed.username != "git"
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            return None
-        host = parsed.hostname or ""
-        repository = parsed.path.lstrip("/")
-        if port is not None:
-            if host.casefold() == "ssh.github.com" and port == 443:
-                host = "github.com"
-            else:
-                return None
-    else:
-        return None
-
-    host = host.casefold()
-    if host != "github.com":
-        return None
-    if repository.casefold().endswith(".git"):
-        repository = repository[:-4]
-    repository = repository.strip("/").casefold()
-    if not re.fullmatch(r"[^/\s]+/[^/\s]+", repository):
-        return None
-    return host, repository
+    """Return the host and the repository of a GitHub address, or None."""
+    registry = _load("registry")
+    host, _, repository = ((registry and registry.address_identity(value)) or "").partition("/")
+    return (host, repository) if host == "github.com" and repository.count("/") == 1 else None
 
 
 # A hook or another worktree can leave these set. Git would then answer for another
@@ -136,15 +89,6 @@ def _run(root: Path, args: Sequence[str], *, input_bytes: bytes | None = None) -
         )
     except OSError:
         return subprocess.CompletedProcess(list(args), 127, b"", b"")
-
-
-def _load_validator():
-    module_name = f"{__package__}.validate_vault" if __package__ else "validate_vault"
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        try:
-            return importlib.import_module(module_name)
-        except (ImportError, SystemExit):
-            return None
 
 
 def _python_check() -> Check:
@@ -221,45 +165,46 @@ def _framework_check(root: Path, validator) -> Check:
 
 
 def _declared_private_remote(root: Path) -> str:
-    """Return the owner/repository that the owner declares to be private, or ""."""
+    """Return the repository that the owner declares to be private, or ""."""
     try:
         project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
         value = project["tool"]["loreloom"]["handoffs"]["private_remote"]
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
         return ""
-    return value.strip().casefold() if isinstance(value, str) else ""
+    return value.strip() if isinstance(value, str) else ""
 
 
-def _origin_check(root: Path, checkout: Path | None = None) -> Check:
+def _origin_check(root: Path) -> Check:
     """Compare every address of origin with the public framework and the private one.
 
     PASS means that the owner declared this remote to be private. It is not a check
-    of the visibility on GitHub. A linked worktree can have its own address of origin,
-    so a push from one gives its folder as the checkout.
+    of the visibility on the Git host.
     """
     name = "remote-privacy"
-    remotes = set()
-    for direction in ((), ("--push",)):
-        result = _run(checkout or root, ("git", "remote", "get-url", *direction, "--all", "origin"))
-        for address in result.stdout.decode(errors="replace").splitlines():
-            # A token in the address does not change which repository it is.
-            remotes.add(normalize_github_remote(re.sub(r"^(https://)[^/@]*@", r"\1", address)))
-    if PUBLIC_FRAMEWORK in remotes:
+    registry = _load("registry")
+    if registry is None:
+        return Check("WARN", name, "cannot check origin: the locked dependencies are unavailable")
+    addresses = registry.origin_addresses(root)
+    if registry.PUBLIC_FRAMEWORK in map(registry.address_identity, addresses):
         return Check(
             "FAIL",
             name,
             "origin still points to the public Loreloom framework; create a private template copy",
         )
     declared = _declared_private_remote(root)
-    if declared and remotes == {(PUBLIC_FRAMEWORK[0], declared)}:
-        return Check("PASS", name, "origin is the remote that private_remote declares")
-    if declared and remotes:
-        return Check("WARN", name, "origin is not the GitHub repository in private_remote")
-    return Check(
-        "WARN",
-        name,
-        "repository visibility is not verifiable locally; confirm the remote is private",
-    )
+    if not declared or not addresses:
+        return Check(
+            "WARN",
+            name,
+            "repository visibility is not verifiable locally; confirm the remote is private",
+        )
+    try:
+        problem = registry.remote_problem(declared, root)
+    except registry.vaultlib.ToolError as error:
+        problem = str(error)
+    if problem:
+        return Check("WARN", name, problem)
+    return Check("PASS", name, "origin is the remote that private_remote declares")
 
 
 def _json_object(path: Path) -> dict[str, object] | None:
@@ -385,7 +330,7 @@ def _validation_check(root: Path, validator) -> Check:
 def core_checks(root: Path) -> list[Check]:
     """Run ordered, read-only checks required by every supported platform."""
     root = root.resolve()
-    validator = _load_validator()
+    validator = _load("validate_vault")
     return [
         _python_check(),
         _tool_check("uv"),

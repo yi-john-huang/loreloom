@@ -4962,6 +4962,106 @@ class SeventeenthEngineTests(DecisionCase):
         self.assertEqual((self.text(A), self.text(B)), (record("A"), record("B")))
 
 
+class TakeBackSessionTests(SyncCase):
+    def test_a_change_that_the_other_computer_takes_back_is_a_decision(self) -> None:
+        """The remote gets an earlier text of the tool again. It is not a late push."""
+        real = results.publish.network
+        for moment in ("before the push", "after a failed push"):
+            for is_late in (True, False):
+                with self.subTest(moment=moment, is_late=is_late):
+                    self.doCleanups()
+                    self.setUp()
+                    with self.cause("B8"):
+                        self.run_tool("pickup", str(self.path), "--by", "codex")
+                    if is_late:  # The push arrived, but the client did not get the answer.
+                        git(self.handoffs, "push", "--quiet", str(self.remote), "HEAD:handoffs")
+                    else:
+                        self.sync()
+                    first = self.path.read_text()
+                    self.push_from_other(NAME, first + "note\n")
+                    ran = []
+
+                    def network(settings, command, *arguments, _ran=ran, _moment=moment,
+                                _first=first, **options):
+                        if command != "push" or _ran:
+                            return real(settings, command, *arguments, **options)
+                        _ran.append(command)
+                        if _moment == "before the push":
+                            self.push_from_other(NAME, _first)
+                            return real(settings, command, *arguments, **options)
+                        with self.cause("B8"):
+                            return real(settings, command, *arguments, **options)
+
+                    with mock.patch.object(results.publish, "network", network):
+                        self.assertEqual(self.run_tool("close", str(self.path)).code, 6)
+                    if moment == "after a failed push":
+                        self.push_from_other(NAME, first)
+                    self.assertIn("conflict", self.sync(code=6))
+                    self.assertEqual(self.published(), first)
+                    self.assertIn("status: closed", self.path.read_text())
+                    self.keep("mine")
+                    self.assertIn("status: closed", self.published())
+
+    def test_the_same_command_after_a_revert_is_published(self) -> None:
+        """The clock of the test stands still, so both commands give the same text."""
+        for is_offline in (False, True):
+            with self.subTest(is_offline=is_offline):
+                self.doCleanups()
+                self.setUp()
+                with self.cause("B8"):
+                    self.run_tool("pickup", str(self.path), "--by", "codex")
+                text = self.path.read_text()
+                git(self.handoffs, "revert", "--no-edit", "HEAD")
+                self.assertEqual(self.path.read_text(), self.old)
+                with self.cause("B8") if is_offline else contextlib.nullcontext():
+                    code = self.run_tool("pickup", str(self.path), "--by", "codex").code
+                self.assertEqual(code, 6 if is_offline else 0)
+                self.assertEqual(self.path.read_text(), text)
+                self.sync()
+                self.assert_settled(text)
+
+    def test_the_same_text_in_newer_commits_of_the_remote_is_no_commit_here(self) -> None:
+        """Another computer made the same pickup in the same second, and took it back."""
+        with self.cause("B8"):
+            self.run_tool("pickup", str(self.path), "--by", "codex")
+        text = self.path.read_text()
+        git(self.handoffs, "revert", "--no-edit", "HEAD")
+        self.sync()
+        self.push_from_other(NAME, text)
+        self.push_from_other(NAME, self.old)
+        result = self.run_tool("pickup", str(self.path), "--by", "codex")
+        self.assertEqual(result.code, 0, result)
+        self.assert_settled(text)
+
+    def test_a_second_revert_of_the_same_text_is_a_decision(self) -> None:
+        for _again in range(2):
+            with self.cause("B8"):
+                self.assertEqual(
+                    self.run_tool("pickup", str(self.path), "--by", "codex").code, 6)
+            commit = git(self.handoffs, "log", "-1", "--format=%H", "--", NAME)
+            git(self.handoffs, "revert", "--no-edit", commit)
+        self.sync()
+        self.assert_settled(self.old)
+
+    def test_a_state_of_the_version_before_is_read(self) -> None:
+        with self.cause("B8"):
+            self.run_tool("pickup", str(self.path), "--by", "codex")
+        text, path = self.path.read_text(), self.vault / ".git/loreloom/state.json"
+        for place in (None, "0" * 40):  # Without a place, and with one that Git removed.
+            with self.subTest(place=place):
+                state = json.loads(path.read_text())
+                for entry in state["saved"].values():
+                    entry.pop("place", None)
+                    if place:
+                        entry["place"] = place
+                path.write_text(json.dumps(state), encoding="utf-8")
+                with self.cause("B8"):
+                    self.sync(code=6)
+                self.assertEqual(self.held(), [])
+        self.sync()
+        self.assert_settled(text)
+
+
 for case in (LossTests, CrashTests, LeakTests, SessionSequenceTests, BotSequenceTests, HashTests,
              SecondRoundTests, SecondCrashTests, SecondSessionTests, DiskFullTests,
              SecondBotTests, ThirdEngineTests, ThirdSessionTests, ThirdBotTests,
@@ -4974,7 +5074,7 @@ for case in (LossTests, CrashTests, LeakTests, SessionSequenceTests, BotSequence
              ThirteenthSessionTests, ThirteenthEngineTests,
              FourteenthSessionTests, FourteenthEngineTests,
              FifteenthEngineTests, FifteenthSessionTests, SixteenthEngineTests,
-             SeventeenthEngineTests):
+             SeventeenthEngineTests, TakeBackSessionTests):
     unittest.skipIf(sys.platform == "win32", "the test transport needs a POSIX shell")(case)
 del case  # The loader would run the last class two times.
 

@@ -1,5 +1,6 @@
 ---
 title: Shop API
+summary: Invented example of the page of one component, the API of a shop.
 type: entity
 status: draft
 confidence: low

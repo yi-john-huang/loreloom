@@ -40,11 +40,11 @@ Source (file in Sources/ or Assets/, URL, pasted text, Inbox capture)
  no contradiction                        |
           |                              v
           v                    status: draft (or Wiki/_review/)
-  status: reviewed             + "Needs review:" line in log.md
+  status: reviewed             + "Needs review:" line in the log
           |                              |
           +--------------+---------------+
                          v
-              index.md and log.md updated
+              index.md built, log entry added
                          |
                          v
    query: cited answer -> file-answer -> Wiki/synthesis/
@@ -53,7 +53,7 @@ Source (file in Sources/ or Assets/, URL, pasted text, Inbox capture)
 | Action | Ask the agent | What happens |
 |---|---|---|
 | Recall | "find my notes about …" | The agent runs `scripts/loreloom.py recall search` and lists the matching pages and handoffs. It changes nothing. |
-| Ingest | "ingest `Sources/My article.md`" | The agent searches for related pages, writes or updates pages in `Wiki/sources/`, `Wiki/entities/`, and `Wiki/concepts/`, applies the auto-accept rule, and updates `index.md` and `log.md`. |
+| Ingest | "ingest `Sources/My article.md`" | The agent searches for related pages, writes or updates pages in `Wiki/sources/`, `Wiki/entities/`, and `Wiki/concepts/`, applies the auto-accept rule, builds `index.md`, and adds a log entry. |
 | Query | "what do I know about …?" | The agent searches with `recall` first, reads only the matching pages, answers with wikilink citations, and offers to file the answer. |
 | File answer | "file it" | The agent saves the answer as one page in `Wiki/synthesis/` and links it from related pages. |
 | Lint | "lint the wiki" | The agent reports orphan pages, broken links, stale pages, contradictions, low-confidence pages, and the review backlog. It changes nothing without approval. |
@@ -122,8 +122,8 @@ Strict mode adds:
 | Path | Purpose | Default owner |
 |---|---|---|
 | `CLAUDE.md` | Lightweight schema and workflow; agents read it first | Maintainers |
-| `index.md` | List of every Wiki page, for people to browse | Agent-maintained |
-| `log.md` | Append-only history and `Needs review:` notes | Agent-maintained |
+| `index.md` | List of every Wiki page, for people to browse | Written by `loreloom index build` |
+| `log/`, `log.md` | Append-only history and `Needs review:` notes, one file for each month; `log.md` links them | Written by `loreloom log append` |
 | `Inbox/` | Unprocessed capture | Human + agent |
 | `Assets/` | Owner-supplied binary evidence | Human-led; agent read/bind only |
 | `Sources/` | Raw evidence; agents add files and never change them. Strict mode: reviewed, append-only Source records | Human; agent adds new files |
@@ -193,7 +193,7 @@ External plugin facts above were checked on 2026-07-20. Volatile release, downlo
    Continue only when the final line is `Core readiness: READY`. The public framework checkout intentionally fails its `remote-privacy` check; use a private template copy for personal material.
 
 5. In Obsidian, choose **Open folder as vault** and select the repository root. Portable core settings for Properties, Templates, Daily Notes, attachments, and link updates are already committed. No community plugin is required.
-6. Start with the lightweight flow: put one Markdown file in `Sources/`, open the repository in your agent, and say "ingest" with the file path. Check the new pages under `Wiki/`, the new line in `index.md`, and the new entry in `log.md`. Then ask a question about it.
+6. Start with the lightweight flow: put one Markdown file in `Sources/`, open the repository in your agent, and say "ingest" with the file path. Check the new pages under `Wiki/`, the new line in `index.md`, and the new entry in the log. Then ask a question about it.
 7. Optional strict mode: follow [Build your personal vault](docs/BUILD_YOUR_VAULT.md) to complete one Asset → reviewed Source → draft Concept → MOC cycle. For optional read-only personalization help, use the single bootstrap prompt in [.agents/prompts/00-bootstrap-vault.md](.agents/prompts/00-bootstrap-vault.md).
 
 Framework contributors may clone the public repository, but must keep personal material out of it:
@@ -224,7 +224,7 @@ The validator has two modes. `daily` is the default.
 | `daily` | After every ingest or filed answer | Basic frontmatter and required fields (`type`, `title`, `status`) on lifecycle notes, the six-field contract on Wiki pages, and broken or ambiguous wikilinks |
 | `strict` | Before publishing, for high-governance vaults, and in `scripts/check_local.sh` | Everything in `daily`, plus every check in the list below |
 
-Daily mode treats `Sources/` as raw evidence: a file there needs no frontmatter, and a broken link inside it is a warning, because agents never change those files. Daily mode also warns when a Wiki page is missing from `index.md` or a queued page is missing from `log.md`. In both modes a page in `Wiki/_review/` must stay `status: draft`, and a `reviewed` or `evergreen` page needs at least one source.
+Daily mode treats `Sources/` as raw evidence: a file there needs no frontmatter, and a broken link inside it is a warning, because agents never change those files. Daily mode also warns when a Wiki page is missing from `index.md` or a queued page is missing from the log. In both modes a page in `Wiki/_review/` must stay `status: draft`, and a `reviewed` or `evergreen` page needs at least one source.
 
 Choose the default mode with `validation_mode` under `[tool.loreloom]` in `pyproject.toml`, or with the `LORELOOM_VALIDATION_MODE` environment variable. `--mode` overrides both. The doctor prints the configured mode and a recommendation on its `validation-mode` line, and runs the validator in that mode.
 
@@ -247,7 +247,7 @@ Strict mode checks:
 
 For **advanced owner-approved multi-agent changes**, `scripts/validate_change.py` additionally compares the diff with an immutable pre-task `HEAD` and filesystem snapshot, then enforces exact output scope, protected paths, strict processing Source admission, append-only reviewed Sources, signed `source_review`, review/archive gates, and preserved Wiki human blocks. Gated approvals require a short-lived, path-specific receipt under protected Git metadata. Native Windows users run this advanced path in WSL. See [Advanced multi-agent execution](docs/MULTI_AGENT.md).
 
-This repository has no GitHub Actions. Run `scripts/check_local.sh` before you push. It runs the doctor, the vault validator in both modes, the Wiki lint report, and the full test suite. Add `--portability` when you change the portable core; it repeats the core checks on Python 3.11 and 3.13. macOS and Windows contributors run `--portability` on their own system, because one machine cannot reproduce the other systems of the old CI matrix. `scripts/install-hooks.sh` optionally installs a pre-push hook that runs the same checks. See [Local checks](CONTRIBUTING.md#local-checks-no-github-actions).
+This repository has no GitHub Actions. Run `scripts/check_local.sh` before you push. It runs the doctor, the vault validator in both modes, the Wiki lint report, the check that `index.md` is current, and the full test suite. Add `--portability` when you change the portable core; it repeats the core checks on Python 3.11 and 3.13. macOS and Windows contributors run `--portability` on their own system, because one machine cannot reproduce the other systems of the old CI matrix. `scripts/install-hooks.sh` optionally installs a pre-push hook that runs the same checks. See [Local checks](CONTRIBUTING.md#local-checks-no-github-actions).
 
 ### Optional Jev advisory (default OFF)
 

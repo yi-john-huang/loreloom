@@ -1,5 +1,6 @@
 ---
 title: AWS IAM roles summary
+summary: Example summary of the AWS documentation page that introduces IAM roles.
 type: source
 status: draft
 confidence: medium

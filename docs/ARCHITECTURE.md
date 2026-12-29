@@ -36,10 +36,10 @@ ingest -> Wiki/sources, Wiki/entities, Wiki/concepts
         |
         v
 auto-accept rule -> status: reviewed
-                 -> status: draft or Wiki/_review/ + log.md note
+                 -> status: draft or Wiki/_review/ + log note
         |
         v
-index.md and log.md
+index.md and the log
         |
         v
 query -> file-answer -> Wiki/synthesis
@@ -47,10 +47,10 @@ query -> file-answer -> Wiki/synthesis
 
 - **`Sources/` and `Assets/`** hold raw evidence. An agent may add a new raw file. It never changes an existing one.
 - **`Wiki/`** holds the pages that the agent writes: one summary per Source, entity pages, concept pages, and synthesis pages. Each page has six frontmatter fields and cites its sources.
-- **`index.md`** lists every Wiki page with a one-sentence summary. People browse it; agents do not read it in full.
+- **`index.md`** lists every Wiki page with its summary. `loreloom index build` writes it from the frontmatter. People browse it; agents do not read it in full.
 - **Recall** (`scripts/loreloom.py recall`) is a local ranked keyword search over Wiki pages and handoffs. An agent runs it first on every ingest and every query. There is no vector database and no RAG.
-- **`log.md`** is the append-only history. It records each ingest, filed answer, lint repair, and migration, and it lists the pages that wait for the owner.
-- **Auto-accept rule.** A page with high confidence, no numeric claim, and no contradiction gets `status: reviewed` directly. Every other page stays a draft, or goes to `Wiki/_review/`, and gets a `Needs review:` line in `log.md`. `scripts/ingest_gate.py` applies the rule.
+- **The log** is the append-only history, with one file for each month in `log/`. `log.md` links them. It records each ingest, filed answer, lint repair, and migration, and it lists the pages that wait for the owner.
+- **Auto-accept rule.** A page with high confidence, no numeric claim, and no contradiction gets `status: reviewed` directly. Every other page stays a draft, or goes to `Wiki/_review/`, and gets a `Needs review:` line in the log. `scripts/ingest_gate.py` applies the rule.
 - **Owner role.** The owner reviews the exceptions, resolves contradictions, and is the only one who sets `status: evergreen`.
 
 `Knowledge/` is optional in this flow. [Migrating to the lightweight flow](migration-lightweight.md) explains how to copy old notes. The rules for agents are in [`CLAUDE.md`](../CLAUDE.md).

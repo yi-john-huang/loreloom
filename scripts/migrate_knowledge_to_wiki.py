@@ -201,8 +201,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Migration applied: {created} page(s) created, {skipped} skipped.")
         if created:
             print(
-                "Next: add the new pages to index.md, record the migration in "
-                "log.md, then retire each Knowledge note when you are ready."
+                "Next: write the summary of each new page, run `loreloom index build`, "
+                "record the migration with `loreloom log append`, then retire each "
+                "Knowledge note when you are ready."
             )
     else:
         print(

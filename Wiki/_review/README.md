@@ -1,5 +1,5 @@
 # Wiki review queue
 
-Optional queue for pages that failed the auto-accept rule and that the agent did not place in their final section. Every page here keeps `status: draft` and has a `Needs review:` line in `log.md`.
+Optional queue for pages that failed the auto-accept rule and that the agent did not place in their final section. Every page here keeps `status: draft` and has a `Needs review:` line in the log.
 
-To accept a page, the owner moves it to its final section with Obsidian, sets `status: reviewed` and `reviewed_by: owner`, and asks the agent to add it to `index.md` and to add a `review` entry to `log.md`.
+To accept a page, the owner moves it to its final section with Obsidian, sets `status: reviewed` and `reviewed_by: owner`, and asks the agent to build the index and to add a `review` entry to the log.

@@ -21,6 +21,7 @@ import session_hook  # noqa: E402
 import sync  # noqa: E402
 import vaultlib  # noqa: E402
 import vaults  # noqa: E402
+import wiki_files  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     recall.add_commands(commands)
     handoff.add_commands(commands)
     sync.add_commands(commands)
+    wiki_files.add_commands(commands)
     vaults.add_commands(commands)
     install_agents.add_commands(commands)
     session_hook.add_commands(commands)

@@ -7,6 +7,7 @@
   "required": ["title", "type", "status", "confidence", "sources", "updated"],
   "properties": {
     "title": {"type": "string", "minLength": 1},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S"},
     "type": {"enum": ["source", "entity", "concept", "synthesis"]},
     "status": {"enum": ["draft", "reviewed", "evergreen"]},
     "confidence": {"enum": ["high", "medium", "low"]},

@@ -35,9 +35,13 @@ import vaultlib
 VAULT = Path(__file__).resolve().parent.parent
 SKILLS = ("recall", "handoff", "pickup")
 CODEX_HOOKS = ".codex/hooks.json"
-AGENTS = {  # The folder for the skills, and the file for the hook.
-    "claude-code": (".claude/skills", ".claude/settings.json"),
-    "codex": (".codex/skills", CODEX_HOOKS),
+ANTIGRAVITY = ".gemini/config"
+# Claude Code and Codex have one table of hooks. Antigravity has one group for each program.
+SHARED_GROUP, OWN_GROUP = "hooks", "loreloom"
+AGENTS = {  # The folder for the skills, the file for the hook, and the place in it.
+    "claude-code": (".claude/skills", ".claude/settings.json", SHARED_GROUP),
+    "codex": (".codex/skills", CODEX_HOOKS, SHARED_GROUP),
+    "antigravity": (f"{ANTIGRAVITY}/skills", f"{ANTIGRAVITY}/hooks.json", OWN_GROUP),
 }
 HOOK_EVENT = "SessionStart"
 # The hook stops recall itself after 2 seconds. This is the limit of the agent.
@@ -188,8 +192,9 @@ def _without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 class Settings:
     """A JSON settings file of the owner. Only one hook in it is ours."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, place: str = SHARED_GROUP) -> None:
         self.path = Path(os.path.realpath(path))  # A link to the file must stay a link.
+        self.place = place  # The name of the object with the events.
         self.document: dict[str, Any] = {}
         self.raw = self._read()
         if self.raw is not None:
@@ -202,7 +207,7 @@ class Settings:
         if not isinstance(self.document, dict) or not isinstance(self._hooks(), dict) or (
             not isinstance(self.groups(), list)
         ):
-            raise Skipped(f"its hooks.{HOOK_EVENT} is not a list of hooks")
+            raise Skipped(f"its {self.place}.{HOOK_EVENT} is not a list of hooks")
 
     def _read(self) -> bytes | None:
         try:
@@ -211,13 +216,17 @@ class Settings:
             return None
 
     def _hooks(self) -> Any:
-        return self.document.get("hooks", {})
+        return self.document.get(self.place, {})
 
     def groups(self) -> Any:
+        """Return the entries of the event. In an own group, an entry is the hook itself."""
         return self._hooks().get(HOOK_EVENT, [])
 
     def find(self, command: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
         """Return each group with the hook in it that runs the command."""
+        if self.place == OWN_GROUP:
+            return [({}, hook) for hook in self.groups()
+                    if isinstance(hook, dict) and hook.get("command") == command]
         return [
             (group, hook)
             for group in self.groups()
@@ -229,13 +238,14 @@ class Settings:
     def add(self, command: str) -> list[str]:
         """Add the hook after the others. Return the parts that did not exist before."""
         made = [] if self.raw is not None else ["file"]
-        if "hooks" not in self.document:
-            self.document["hooks"] = {}
-            made.append("hooks")
-        if HOOK_EVENT not in self.document["hooks"]:
-            self.document["hooks"][HOOK_EVENT] = []
+        if self.place not in self.document:
+            self.document[self.place] = {}
+            made.append(self.place)
+        if HOOK_EVENT not in self._hooks():
+            self._hooks()[HOOK_EVENT] = []
             made.append(HOOK_EVENT)
-        self.groups().append({"hooks": [self._entry(command)]})
+        entry = self._entry(command)
+        self.groups().append(entry if self.place == OWN_GROUP else {"hooks": [entry]})
         return made
 
     @staticmethod
@@ -249,17 +259,22 @@ class Settings:
         only one entry goes, and only when it is exactly what the installer writes.
         """
         entry = self._entry(command)
-        group = next((group for group, hook in self.find(command)
-                      if hook == entry and set(group) == {"hooks"}), None)
-        if group is None:
-            return False
-        group["hooks"].remove(entry)
-        if not group["hooks"]:
-            self.groups()[:] = [item for item in self.groups() if item is not group]
+        if self.place == OWN_GROUP:
+            if entry not in self.groups():
+                return False
+            self.groups().remove(entry)
+        else:
+            group = next((group for group, hook in self.find(command)
+                          if hook == entry and set(group) == {"hooks"}), None)
+            if group is None:
+                return False
+            group["hooks"].remove(entry)
+            if not group["hooks"]:
+                self.groups()[:] = [item for item in self.groups() if item is not group]
         if HOOK_EVENT in made and not self.groups():
-            del self.document["hooks"][HOOK_EVENT]
-        if "hooks" in made and not self._hooks():
-            del self.document["hooks"]
+            del self._hooks()[HOOK_EVENT]
+        if self.place in made and not self._hooks():
+            del self.document[self.place]
         return True
 
     def render(self) -> bytes:
@@ -312,16 +327,17 @@ class Hook:
     path: Path
     command: str
     program: TextFile
+    place: str = SHARED_GROUP
 
     def is_current(self) -> bool:
-        return bool(Settings(self.path).find(self.command))
+        return bool(Settings(self.path, self.place).find(self.command))
 
     def make(self, known: dict[str, Any] | None, announce: Announce) -> None:
         if not self.program.is_current():
             raise Skipped(f"no hook is added, because {self.program.path.as_posix()} is not "
                           "the program of the installer")
-        settings, kept = Settings(self.path), _copy_of(self.path)
-        item: dict[str, Any] = {"kind": "hook", "command": self.command}
+        settings, kept = Settings(self.path, self.place), _copy_of(self.path)
+        item: dict[str, Any] = {"kind": "hook", "command": self.command, "place": self.place}
         old = next((version for version in _versions(known)
                     if settings.find(version["command"])), None)
         has_new_copy = old is None and settings.raw is not None
@@ -361,9 +377,14 @@ def _hash(data: bytes | None) -> str:
     return hashlib.sha256(data or b"").hexdigest()
 
 
+def _settings_of(item: dict[str, Any]) -> Settings:
+    """Read the file of a recorded hook. An older record does not name the place."""
+    return Settings(Path(item["path"]), item.get("place", SHARED_GROUP))
+
+
 def _undo_hook(item: dict[str, Any]) -> bool:
     """Remove the hook. Give the earlier bytes back when nobody changed the file since."""
-    settings, kept = Settings(Path(item["path"])), _copy_of(Path(item["path"]))
+    settings, kept = _settings_of(item), _copy_of(Path(item["path"]))
     has_copy = _is_own_copy(kept, item)
     found = next((version for version in _versions(item)
                   if settings.remove(version["command"], version["made"])), None)
@@ -552,7 +573,7 @@ def _undo(item: dict[str, Any], record: Record) -> bool:
     reason = FOREIGN
     if item["kind"] == "hook":
         removed = _undo_hook(item)
-        if any(Settings(path).find(version["command"]) for version in _versions(item)):
+        if any(_settings_of(item).find(version["command"]) for version in _versions(item)):
             changed, reason = True, "a hook that you added or changed runs `loreloom`; it stays"
     else:
         exists = os.path.lexists(path)
@@ -584,12 +605,23 @@ def _knows_vaults(vault: Path) -> bool:
         vault / "scripts" / "vaults.py").is_file()
 
 
+def _rank(vault: Path) -> tuple[tuple[int, ...], bool]:
+    """Return what says how new a framework is. Two states can have the same version."""
+    return _version(vault), (vault / "scripts" / "wiki_files.py").is_file()
+
+
 def _in_order(vaults: Iterable[registry.RegisteredVault]) -> list[Path]:
     """Return the vaults whose tools can run for all: the newest first, missing ones last."""
-    paths = sorted(sorted(vault.path for vault in vaults), key=_version, reverse=True)
+    paths = sorted(sorted(vault.path for vault in vaults), key=_rank, reverse=True)
     ready = [path for path in paths if _knows_vaults(path)]
     missing = [path for path in paths if not (path / "scripts" / "loreloom.py").is_file()]
     return [*ready, *missing] if ready else paths
+
+
+def _misses_antigravity(vaults: Iterable[registry.RegisteredVault]) -> bool:
+    """Say if a vault names Antigravity, and this computer has no folder of its settings."""
+    return any("antigravity" in vault.agents for vault in vaults) and not (
+        Path.home() / ANTIGRAVITY).is_dir()
 
 
 def _wanted_items(
@@ -602,14 +634,16 @@ def _wanted_items(
     ordered = _in_order(vaults)
     program = launcher(ordered)
     named = {agent for vault in vaults for agent in vault.agents}
-    agents = [(Path.home() / skills, Path.home() / hooks, agent)
-              for agent, (skills, hooks) in AGENTS.items() if agent in named]
+    if _misses_antigravity(vaults):
+        named.discard("antigravity")
+    agents = [(Path.home() / skills, Path.home() / hooks, agent, place)
+              for agent, (skills, hooks, place) in AGENTS.items() if agent in named]
     return [
         program,
         *(Skill(skills / name, ordered[0] / ".agents" / "skills" / name)
-          for skills, _hooks, _agent in agents for name in SKILLS),
-        *(Hook(hooks, hook_command(program.path, agent), program)
-          for _skills, hooks, agent in agents),
+          for skills, _hooks, _agent, _place in agents for name in SKILLS),
+        *(Hook(hooks, hook_command(program.path, agent), program, place)
+          for _skills, hooks, agent, place in agents),
     ]
 
 
@@ -766,8 +800,9 @@ def _run(options: argparse.Namespace, record: Record, file: registry.UserFile) -
         if old:
             print(f"note: {', '.join(old)} has an older Loreloom that knows only one vault, so "
                   "its tools do not run. Update it")
-        if any("antigravity" in vault.agents for vault in vaults):
-            print("note: this version does not connect Antigravity yet")
+        if _misses_antigravity(vaults):
+            print(f"note: Antigravity is not connected, because {(Path.home() / ANTIGRAVITY).as_posix()} "
+                  "is missing. Start Antigravity one time, and run this command again")
     return vaultlib.EXIT_CLASH if skipped else vaultlib.EXIT_OK
 
 

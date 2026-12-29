@@ -66,6 +66,7 @@ WIKI_REVIEW_SECTION = "_review"
 WIKI_PAGE_SCHEMA_PATH = "schemas/wiki-page.schema.json"
 WIKI_INDEX_NAME = "index.md"
 WIKI_LOG_NAME = "log.md"
+WIKI_LOG_FOLDER = "log"
 DIRECTORY_TYPES = {
     "Inbox": "inbox",
     "Sources": "source",
@@ -763,13 +764,28 @@ def wiki_pages() -> list[Path]:
     )
 
 
+def _is_log(path: Path) -> bool:
+    parts = path.relative_to(ROOT).parts
+    return parts == (WIKI_LOG_NAME,) or parts[0] == WIKI_LOG_FOLDER
+
+
+def _leaves_vault(path: Path) -> bool:
+    """Say if a link or another Git repository in a folder brings in a foreign file."""
+    root, place = ROOT.resolve(), path.resolve()
+    return not place.is_relative_to(root) or any(
+        os.path.lexists(folder / ".git") for folder in place.parents
+        if folder != root and folder.is_relative_to(root))
+
+
 def all_note_paths() -> list[Path]:
     """Return the notes of this branch. handoff_paths() lists the handoffs."""
-    excluded_parts = {".git", ".github", ".agents", ".spec", "Templates", "docs"}
+    # `.loreloom` holds the copies of files that a command replaced.
+    excluded_parts = {".git", ".github", ".agents", ".loreloom", ".spec", "Templates", "docs"}
     return sorted(
         path
         for path in ROOT.rglob("*.md")
         if not excluded_parts.intersection(path.relative_to(ROOT).parts)
+        and not (_is_log(path) and _leaves_vault(path))
         and path.relative_to(ROOT).parts[0] != vaultlib.HANDOFFS_FOLDER
         and (
             path.relative_to(ROOT).parts[0] != "Assets"
@@ -1394,6 +1410,12 @@ def linked_targets(path: Path) -> set[str]:
     }
 
 
+def log_paths() -> list[Path]:
+    """Return the page of the log and the file of each month, but no file of another vault."""
+    paths = [ROOT / WIKI_LOG_NAME, *sorted((ROOT / WIKI_LOG_FOLDER).glob("*.md"))]
+    return [path for path in paths if not _leaves_vault(path)]
+
+
 def wiki_layout_errors() -> list[str]:
     """Reject a second Wiki directory that differs only by letter case."""
     try:
@@ -1467,7 +1489,7 @@ def wiki_page_findings(
     errors: list[str] = []
     warnings: list[str] = []
     indexed = linked_targets(ROOT / WIKI_INDEX_NAME)
-    logged = linked_targets(ROOT / WIKI_LOG_NAME)
+    logged = set().union(*map(linked_targets, log_paths()))
     config = registry.vault_config(ROOT)
     for path in pages:
         name = relative(path)
@@ -1482,6 +1504,9 @@ def wiki_page_findings(
         ):
             field = ".".join(str(part) for part in violation.absolute_path)
             errors.append(f"{name}: {field or 'frontmatter'}: {violation.message}")
+
+        if "summary" not in metadata:
+            warnings.append(f"{name}: page has no summary")
 
         problem = registry.review_problem(metadata, config)
         if problem:

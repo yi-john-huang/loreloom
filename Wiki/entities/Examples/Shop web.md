@@ -1,5 +1,6 @@
 ---
 title: Shop web
+summary: Invented example of the page of one component, the website of a shop.
 type: entity
 status: draft
 confidence: low

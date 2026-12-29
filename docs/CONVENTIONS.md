@@ -4,11 +4,11 @@
 
 - Put a page in the section that matches its `type`: `Wiki/sources/`, `Wiki/entities/`, `Wiki/concepts/`, or `Wiki/synthesis/`. Spell the folder `Wiki/`; do not create a lowercase `wiki/`.
 - Link with the full path, for example `[[Wiki/sources/Examples/AWS IAM roles summary]]`.
-- Give every page one line in `index.md`: the wikilink, a dash, and a one-sentence summary.
+- Give every page a `summary` of at most 200 characters. `loreloom index build` writes `index.md` from it. Do not edit that file by hand.
 - Record a conflict in a `## Contradictions` section and in the `contradicts` frontmatter list. Do not overwrite the older claim.
 - Write prose that follows the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md): one idea per sentence, short sentences, active voice, one word for one thing, and no dropped numbers, conditions, or uncertainty. `npx -y sdd-mcp-server@latest setup-global` installs the skill at `~/.claude/skills/output-clarity-ladder/SKILL.md`. The repository keeps no copy.
 - Write Wiki prose in Traditional Chinese to the skill's zh-TW reference, [`references/zh-TW.md`](https://github.com/yi-john-huang/sdd-mcp/tree/master/skills/output-clarity-ladder/references). The Japanese reference is `references/ja.md`.
-- Append to `log.md`; never rewrite an old entry. Heading format: `## [YYYY-MM-DD] action | subject`.
+- Add a log entry with `loreloom log append`. It writes to the file of the month, such as `log/2026-12.md`. Never rewrite an old entry. Heading format: `## [YYYY-MM-DD] action | subject`.
 
 The remaining conventions apply to every note unless a section names strict mode.
 

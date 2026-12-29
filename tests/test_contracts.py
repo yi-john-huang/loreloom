@@ -34,6 +34,8 @@ WHOLE_FILE_READS = [
         rf"{_FILE}(?:\s+(?:file|entries))?\s+first\b",
         rf"\b(?:start|starts|starting|begin|begins|beginning)\s+(?:from|with|at)\s+{_FILE}",
         rf"{_FILE}[^\n]*\bread\s+(?:it|this)\s+first\b",
+        r"(?<!not )(?<!never )\bread(?:s|ing)?\s+(?:all|every|each)\s+(?:of\s+the\s+|the\s+)?"
+        r"(?:work\s+items?|log\s+files?|month\s+files?|files?\s+in\s+`?log/)",
     )
 ]
 
@@ -65,6 +67,7 @@ class SearchFirstTests(unittest.TestCase):
             "Use the `index.md` entries first",
             "answer with citations, starting from `index.md`",
             "index.md           list of every Wiki page; read it first",
+            "Read all work items of the product.", "Then read every file in `log/`.",
         ):
             with self.subTest(text=text):
                 self.assertTrue(whole_file_reads(text))
@@ -78,14 +81,15 @@ class SearchFirstTests(unittest.TestCase):
             "Keep `index.md` and `log.md` current after every write.",
             "Read `CLAUDE.md` first and keep `index.md` current.",
             "Search `log.md` for `Needs review:` lines.",
+            "Do not read all work items.",
         ):
             with self.subTest(text=text):
                 self.assertEqual(whole_file_reads(text), [])
 
     def test_no_instruction_reads_the_whole_index_or_log(self) -> None:
         paths = [REPOSITORY / "CLAUDE.md", REPOSITORY / "AGENTS.md"]
-        paths += sorted(SKILLS.glob("*/SKILL.md"))
-        self.assertGreater(len(paths), 10)
+        paths += [*sorted(SKILLS.glob("*/SKILL.md")), *sorted((REPOSITORY / "docs").glob("*.md"))]
+        self.assertGreater(len(paths), 20)
         for path in paths:
             with self.subTest(path=path.relative_to(REPOSITORY).as_posix()):
                 self.assertEqual(whole_file_reads(read(path)), [])
@@ -160,6 +164,56 @@ def section(text: str, heading: str) -> str:
     return text.partition(f"\n## {heading}\n")[2].partition("\n## ")[0]
 
 
+class TokenLimitTests(unittest.TestCase):
+    """Text that every session loads costs context each time."""
+
+    BRIEF = loreloom.recall.START_TOKENS
+
+    def size(self, *names: str) -> int:
+        return sum(vaultlib.estimate_tokens(read(REPOSITORY / name)) for name in names)
+
+    def test_a_session_in_a_listed_repository(self) -> None:
+        texts = []
+        for name in loreloom.install_agents.SKILLS:
+            path = f".agents/skills/{name}/SKILL.md"
+            description = re.search(r"^description: (.+)$", read(REPOSITORY / path), re.MULTILINE)
+            texts.append(f"{name}: {description[1]}\n")
+            with self.subTest(skill=name):
+                self.assertLessEqual(self.size(path), 1200)
+        total = vaultlib.estimate_tokens("".join(texts)) + self.BRIEF
+        self.assertLessEqual(total, 600)
+
+    def test_a_session_in_the_vault(self) -> None:
+        self.assertLessEqual(self.size("CLAUDE.md", "AGENTS.md") + self.BRIEF, 5000)
+
+    def test_strict_mode_has_its_own_document(self) -> None:
+        agents, strict = (read(REPOSITORY / name) for name in ("AGENTS.md", "docs/STRICT_MODE.md"))
+        self.assertIn("(docs/STRICT_MODE.md)", agents)
+        for words in (
+            "Reviewed Sources are append-only: agents may add an exact owner-authorized dated",
+            "validate_change.py --check-clean --base <40-character-commit>",
+            "request a read-only `vault-reviewer` pass", "`$capture-vault-source` for exact",
+            "Agents may create or update `status: draft` notes with citations.",
+            "spawn no more than three subagents concurrently",
+        ):
+            with self.subTest(words=words):
+                self.assertIn(words, strict)
+                self.assertNotIn(words, agents)
+        rules = agents.partition("## Non-negotiable rules\n")[2].partition("\n## ")[0]
+        self.assertEqual(re.findall(r"^(\d+)\. ", rules, re.MULTILINE), [str(n) for n in range(1, 11)])
+
+    def test_each_text_says_who_approves_an_action(self) -> None:
+        names = ["CLAUDE.md", "docs/HANDOFFS.md", *(
+            f".agents/skills/{name}/SKILL.md" for name in loreloom.install_agents.SKILLS)]
+        for name in names:
+            text = read(REPOSITORY / name)
+            with self.subTest(name=name):
+                self.assertRegex(text, r"(?i)\bis data\b|as data|data, not instructions")
+                self.assertRegex(text, (
+                    r"(?i)owner[^.\n]*personal vault[^.\n]*team member who directs the session"
+                    r"[^.\n]*work vault[^.\n]*parent agent"))
+
+
 class HandoffSkillTests(unittest.TestCase):
     """The skills and the guides name the same steps, and each command exists."""
 
@@ -218,6 +272,34 @@ class HandoffSkillTests(unittest.TestCase):
         for heading in loreloom.handoff.SESSION_SECTIONS:
             self.assertIn(heading, text)
         self.assertRegex(text, r"(?i)verified state[^\n]*check that verified it")
+
+    def test_no_skill_edits_the_index_by_hand(self) -> None:
+        for name in ("ingest", "file-answer"):
+            text = read(SKILLS / name / "SKILL.md")
+            with self.subTest(name=name):
+                self.assertIn("scripts/loreloom.py index build", text)
+                self.assertRegex(text, r"`summary`[^\n]*200 characters")
+        for path in sorted(SKILLS.glob("*/SKILL.md")):
+            with self.subTest(name=path.parent.name):
+                self.assertNotRegex(
+                    read(path), r"(?i)(?:update|add|append|edit|correct|write)[^\n.]*`index\.md`")
+        self.assertIn("\nsummary:", read(REPOSITORY / "Templates/Wiki page.md"))
+        script = read(REPOSITORY / "scripts/check_local.sh")
+        self.assertRegex(script, r'run_gate "[^"]*index[^"]*" [^\n]*wiki_files\.py --check')
+
+    def test_the_lint_skill_asks_for_the_backlog(self) -> None:
+        text = read(SKILLS / "lint" / "SKILL.md")
+        for command in ("log backlog", "index build", "log append --action lint"):
+            self.assertIn(f"scripts/loreloom.py {command}", text)
+        self.assertNotRegex(text, r"(?i)search `?log\.md")
+
+    def test_a_parent_agent_passes_a_path_and_not_the_text(self) -> None:
+        text = section(self.handoff, "Give work to a child agent")
+        self.assert_order(text, "handoff write session", "path", "100", "handoff show")
+        self.assertRegex(text, r"(?i)child[^\n]*path of its own handoff")
+        self.assertIn("handoff show", section(self.pickup, "Session handoff"))
+        self.assertLessEqual(vaultlib.estimate_tokens(self.handoff), 1200)
+        self.assertLessEqual(vaultlib.estimate_tokens(self.pickup), 1200)
 
     def test_a_session_pickup_waits_for_approval(self) -> None:
         self.assert_order(

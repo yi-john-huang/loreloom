@@ -1,6 +1,6 @@
 ---
 name: file-answer
-description: Save a good answer from the current conversation as a Loreloom synthesis page in Wiki/synthesis/, link it from related pages, and update index.md and log.md. Use after the query skill when the owner says file it, save this answer, or keep this. Applies the same auto-accept rule as ingest.
+description: Save a good answer from the current conversation as a Loreloom synthesis page in Wiki/synthesis/, link it from related pages, then build index.md and add a log entry. Use after the query skill when the owner says file it, save this answer, or keep this. Applies the same auto-accept rule as ingest.
 ---
 
 # File answer
@@ -23,6 +23,7 @@ Turn the answer that the owner wants to keep into one synthesis page.
    ```markdown
    ---
    title: <Title>
+   summary: <one sentence>
    type: synthesis
    status: draft
    confidence: high|medium|low
@@ -44,6 +45,7 @@ Turn the answer that the owner wants to keep into one synthesis page.
    ## Sources
    ```
 
+   - `summary` is one sentence of at most 200 characters that says what the page answers.
    - `sources` lists every Wiki page and Source that the answer cites. A synthesis page with no sources stays a draft.
    - `confidence` is no higher than the lowest confidence among the pages that the answer relies on.
    - Rewrite the answer so that it follows the `output-clarity-ladder` skill. Keep every number, condition, and uncertainty.
@@ -55,17 +57,17 @@ Turn the answer that the owner wants to keep into one synthesis page.
    ```
 
    - `accept`: set `status: reviewed` and `reviewed_by: agent`.
-   - `review`: keep `status: draft` and add a `Needs review:` line to the `log.md` entry.
+   - `review`: keep `status: draft` and add a `Needs review:` line to the log entry.
    - Never set `status: evergreen`, and never write the name of a person in `reviewed_by`.
 6. Link the new page. Add one line under a `## Related` section on up to three of the most related Wiki pages. Skip a page that only a person changes, and report the skipped link to the owner.
-7. Add one line for the page under `## Synthesis` in `index.md`.
-8. Append one entry to the end of `log.md`:
+7. Build the index with `uv run --locked python scripts/loreloom.py index build`. Never change it by hand. When the command says that somebody wrote the index, leave the file as it is, and tell the owner.
+8. Add one log entry. The command writes the heading, the file of the month, and its link. It reads the text from the lines before `ENTRY`:
 
-   ```markdown
-   ## [YYYY-MM-DD] query | <Title>
-
+   ```sh
+   uv run --locked python scripts/loreloom.py log append --action query --subject "<Title>" --body - <<'ENTRY'
    - Filed: [[Wiki/synthesis/<Title>]] with status reviewed.
    - Linked from: [[Wiki/concepts/<page>]]
+   ENTRY
    ```
 
 9. Run `uv run --locked python scripts/validate_vault.py --mode daily`. Fix every error. Report every warning.

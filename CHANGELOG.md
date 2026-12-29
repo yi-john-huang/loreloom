@@ -47,6 +47,14 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - `agents` in `[tool.loreloom]` names the coding agents that a vault connects.
 - Templates for a design decision and a release, and three synthetic example pages for one product with two components.
 - The doctor shows the kind of the vault and checks its settings.
+- `loreloom handoff show PATH` prints what the next agent needs from a handoff, in at most 500 estimated tokens, and changes nothing. A parent agent passes only the path to a child agent. `--section NAME` prints one section in full.
+- `loreloom recall brief --start` prints only the open work of a project and its product, in at most 300 estimated tokens. The session hook uses it.
+- Antigravity can be connected: add `"antigravity"` to `agents`. The installer adds the three skills and one hook group, and keeps every other group.
+- An optional `summary` of 1 to 200 characters for each Wiki page. The validator warns for a page without it.
+- `loreloom index build` writes `index.md` from the pages. `--check` compares it, and `scripts/check_local.sh` runs this as a gate.
+- `loreloom log append` adds an entry to the file of its month, such as `log/2026-12.md`. `--body -` reads the text from the standard input. `loreloom log split` moves the entries of an older `log.md` there, without a changed byte. `loreloom log backlog` lists what still waits for a person.
+- `docs/STRICT_MODE.md` holds the rules of the optional strict mode, moved word for word from `AGENTS.md`.
+- A contract test limits the text that each session loads: 600 estimated tokens in a listed repository, and 5,000 in the vault.
 
 ### Changed
 
@@ -109,6 +117,20 @@ The format is based on Keep a Changelog, and the project follows semantic versio
   | `test_the_frontmatter_guide_names_every_field` | Three more optional handoff fields | `product`, `component`, and `person` |
 
   Two tests list module names: the import check of recall, and the copied files of the session hook test. They now name the new modules.
+
+- **The session hook prints only open work, and nothing without it.** Before, it printed up to 1,500 estimated tokens, also with Wiki pages. A resumed or a forked session gets the text only when its transcript has none. The full brief stays: `loreloom recall brief`. It now also has the open handoffs of the other components of the product.
+- **Nobody edits `index.md` or the log by hand any more.** In a vault with an older index, `index build` stops until `migrations/index-decisions.yaml` has a decision for each text that would be lost. `log append` stops until `log split` ran one time. Before a command replaces a text of a person, it keeps a copy in `.loreloom/before/`.
+- **A secret in a record is hidden.** `recall search`, both briefs, `handoff show`, `log backlog`, and the index print `[已遮罩]` for a text that looks like a token, a private key, a national ID, or a card number.
+- The validator and the lint read no log of another vault, and no copy in `.loreloom/`.
+
+  These present tests have a new result:
+
+  | Test | New result | Reason |
+  |---|---|---|
+  | `test_a_listed_repository_gets_the_brief`, `test_a_session_in_the_vault_needs_no_installation` | The first line is `Open work for …`, and the second test has an open handoff | The hook prints open work only |
+  | `test_valid_indexed_page_passes_both_modes_without_warnings`, and the validator tests that expect no warning | The page has a summary | A page without one gives a warning |
+
+  Two tests list module names or folders, and now also name `wiki_files` and the folder of Antigravity. The search for instructions that read whole files now also covers `docs/`.
 
 ### Fixed
 

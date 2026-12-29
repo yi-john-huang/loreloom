@@ -16,7 +16,7 @@ The default is the lightweight agent-first flow in `CLAUDE.md`: the agent writes
 - The owner reviews a personal vault. The people in `reviewers` review a work vault, and the Git host asks for the approval of a change.
 - Company content belongs only in a work vault that the company permits. Private life content belongs only in a personal vault. The rules on secrets and personal data stay in force for both kinds.
 - One computer can hold several vaults. Each command uses exactly one of them.
-- This phase has no vector database and no RAG. Agents find pages through `index.md`, wikilinks, and file search.
+- This phase has no vector database and no RAG. Agents find pages with a local ranked search (`recall`), wikilinks, and file search.
 - Strict mode is for a vault that needs high governance: signed review, Asset hashes, and claim checks. Use it only when the owner asks for it or sets `validation_mode = "strict"`.
 
 ## Vision
@@ -45,10 +45,10 @@ Auto-accept rule (scripts/ingest_gate.py)
         v                                   v
 status: reviewed,                 status: draft in its section or
 reviewed_by: agent                Wiki/_review/, plus a `Needs review:`
-                                  line in log.md for the owner
+                                  line in the log for the owner
                          |
                          v
-index.md and log.md updated -> query -> file-answer -> Wiki/synthesis/
+index.md built, log entry added -> query -> file-answer -> Wiki/synthesis/
                          |
                          v
 lint: read-only Wiki health report
@@ -56,7 +56,7 @@ lint: read-only Wiki health report
 
 | Owner says | Skill | Result |
 |---|---|---|
-| "ingest this", "add this source" | `.agents/skills/ingest/SKILL.md` | Wiki pages, `index.md`, and `log.md` updated |
+| "ingest this", "add this source" | `.agents/skills/ingest/SKILL.md` | Wiki pages updated, `index.md` built, and a log entry |
 | "what do I know about …" | `.agents/skills/query/SKILL.md` | A cited answer; nothing is written |
 | "file it", "save this answer" | `.agents/skills/file-answer/SKILL.md` | One page in `Wiki/synthesis/` |
 | "lint", "check the wiki" | `.agents/skills/lint/SKILL.md` | A health report; nothing is written until the owner approves a repair |
@@ -70,7 +70,7 @@ An agent sets `status: reviewed` with `reviewed_by: agent` only when all of thes
 3. the page body has no numeric claim: no amount, count, percentage, measurement, date, or year;
 4. the page has no contradiction with another page or source.
 
-Every other page keeps `status: draft`, in its section or in `Wiki/_review/`, and gets a `Needs review:` line with the reason in `log.md`. The gate is a floor: an agent also sends a page to review when it sees a quantity written in words or a conflict the gate did not detect.
+Every other page keeps `status: draft`, in its section or in `Wiki/_review/`, and gets a `Needs review:` line with the reason in the log. The gate is a floor: an agent also sends a page to review when it sees a quantity written in words or a conflict the gate did not detect.
 
 - An agent never edits a page with `status: evergreen` or `reviewed_by: owner`. It writes the proposed update to `Wiki/_review/`.
 - Only the owner sets `status: evergreen` or `reviewed_by: owner`.
@@ -110,7 +110,7 @@ Lightweight flow (default):
 1. **Agent-maintained Wiki** — `ingest` turns one source into a summary page in `Wiki/sources/` and updates entity and concept pages; it updates the existing page for a topic before creating a new one.
 2. **Review by exception** — the auto-accept rule accepts high-confidence, sourced pages with no numeric claim and no contradiction; everything else waits for the owner as a draft with a logged reason.
 3. **Cited answers** — `query` answers from the vault with a wikilink per claim, names draft and low-confidence pages, shows contradictions, and writes nothing; `file-answer` saves an accepted answer as one page in `Wiki/synthesis/`.
-4. **Index and history** — `index.md` lists every Wiki page outside the review queue, and people browse it; agents run `scripts/loreloom.py recall search` first instead of reading it; `log.md` is the append-only history and review record.
+4. **Index and history** — `loreloom index build` writes `index.md` from the page summaries, and people browse it; agents run `scripts/loreloom.py recall search` first instead of reading it; the log, with one file for each month in `log/`, is the append-only history and review record.
 5. **Read-only health report** — `lint` reports broken links, orphans, unindexed pages, contradictions, gate failures, low-confidence pages, the review backlog, and stale pages.
 6. **Immutable evidence** — agents may add a raw file to `Sources/` but never change an existing file in `Sources/` or `Assets/`.
 7. **Clear prose** — all Wiki prose follows the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). The repository keeps no copy of it.
@@ -163,7 +163,7 @@ Loreloom does not:
 Product quality is measured through repository invariants rather than usage telemetry:
 
 - `validate_vault.py` passes in `daily` mode after every write, and in `strict` mode before publishing and in `scripts/check_local.sh`;
-- every Wiki page outside `Wiki/_review/` is listed in `index.md`, and every page that needs the owner has a `Needs review:` line in `log.md`;
+- every Wiki page outside `Wiki/_review/` is listed in `index.md`, and every page that needs the owner has a `Needs review:` line in the log;
 - no page is `status: reviewed` without `reviewed_by: owner` while it fails the auto-accept rule;
 - validator guardrail tests pass locally through `scripts/check_local.sh` (there is no GitHub Actions);
 - durable Knowledge claims retain traceable evidence;

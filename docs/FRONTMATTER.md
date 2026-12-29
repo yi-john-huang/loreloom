@@ -11,6 +11,7 @@ Loreloom has three frontmatter contracts:
 ```yaml
 ---
 title: Page title
+summary: One sentence that says what the page holds.
 type: source|entity|concept|synthesis
 status: draft|reviewed|evergreen
 confidence: high|medium|low
@@ -28,6 +29,7 @@ updated: YYYY-MM-DD
 | `confidence` | yes | `high`: the source states the claim and the vault holds the source text. `medium`: the source is a paraphrase, an excerpt, or a reference only. `low`: the claim is an inference |
 | `sources` | yes | List of wikilinks or absolute HTTP(S) URLs. It may be empty only on a `draft` page |
 | `updated` | yes | Date of the last material edit, `YYYY-MM-DD` |
+| `summary` | no | One sentence of 1 to 200 characters that says what the page holds. The index and the search show it. A page without it gives a warning |
 | `reviewed_by` | no | `agent` when the auto-accept rule set `reviewed`. Else the person who reviewed the page: `owner` in a personal vault, or a name in `reviewers` of `pyproject.toml` in a work vault. Agents never edit a page of a person. In a work vault, `evergreen` needs such a name |
 | `contradicts` | no | List of pages or sources that this page conflicts with. A non-empty list sends the page to review |
 | `migrated_from` | no | Path of the Knowledge note that the migration script copied |

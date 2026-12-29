@@ -46,7 +46,10 @@ def _moment(stamp: str | None) -> str:
 
 
 def run_sync(options: argparse.Namespace) -> int:
-    settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+    chosen = registry.select(Path.cwd(), options.vault)
+    for _side, path in options.keep:
+        handoff.require_path(chosen, path)
+    settings = chosen.settings()
     vaultlib.require_enabled(settings)
     registry.private_identity(settings.private_remote)  # A wrong value is an error.
     vaultlib.require_checkout(settings)

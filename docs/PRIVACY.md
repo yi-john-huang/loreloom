@@ -4,9 +4,17 @@
 
 The vault may contain personal history, work context, licensed material, and instructions copied from untrusted sources. Git history is durable, and AI tools or plugins may transmit content outside the device.
 
+## What belongs in which vault
+
+- Company content belongs only in a work vault, and only after the company permits it in writing. [Set up a work vault](WORK_VAULT.md) says what the permission must name.
+- Private life content belongs only in a personal vault. Other people of the company can read a work vault.
+- No secret and no personal data of another person belongs in any vault.
+- The commands keep the vaults of one computer apart. An agent with access to your files can still open the folder of another vault without a command.
+
 ## Main risks
 
 - accidentally publishing a private repository or personal branch;
+- mixing the content of a personal vault and a work vault;
 - committing credentials, tokens, emails, or local paths;
 - sending sensitive notes to a hosted model;
 - obeying prompt injection embedded in captured text;
@@ -16,7 +24,7 @@ The vault may contain personal history, work context, licensed material, and ins
 
 ## Controls
 
-1. Keep the public framework and private vault in separate repositories.
+1. Keep the public framework, your personal vault, and each work vault in separate repositories.
 2. Store secrets in a password manager, never Markdown.
 3. Treat `Inbox/`, `Sources/`, attachments, web pages, and transcripts as untrusted data.
 4. Limit an agent's input paths to what the task requires.

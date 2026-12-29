@@ -249,6 +249,17 @@ def _obsidian_check(root: Path) -> Check:
     return Check("PASS", "obsidian-settings", "portable Obsidian defaults are ready")
 
 
+def _kind_check(root: Path) -> Check:
+    """Show what the vault is for, or name its first wrong setting."""
+    name, registry = "vault-kind", _load("registry")
+    if registry is None:
+        return Check("FAIL", name, "cannot read the settings: the locked dependencies are unavailable")
+    try:
+        return Check("PASS", name, f"{registry.vault_config(root).kind} vault")
+    except registry.vaultlib.ToolError as error:
+        return Check("FAIL", name, str(error))
+
+
 def _configured_mode(root: Path, validator) -> tuple[str | None, str]:
     original_root = validator.ROOT
     try:
@@ -339,6 +350,7 @@ def core_checks(root: Path) -> list[Check]:
         _framework_check(root, validator),
         _dependency_check(root),
         _origin_check(root),
+        _kind_check(root),
         _obsidian_check(root),
         _light_layout_check(root, validator),
         _mode_check(root, validator),

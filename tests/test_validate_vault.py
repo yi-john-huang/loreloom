@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import validate_vault
+from scripts import registry, validate_vault
 
 from tests.vault_fixtures import handoff, make_vault, wiki_page, write
 
@@ -2217,6 +2217,80 @@ class HandoffValidationTests(unittest.TestCase):
         self.assertIn("2 handoffs", output)
         self.assertNotIn("warning", output)
         self.assertNotIn("Handoffs/", output)
+
+    def test_the_product_the_component_and_the_stage_of_a_page(self) -> None:
+        write(self.repo, "pyproject.toml", (
+            "[tool.loreloom.products.shop.components.web]\n"
+            'repository = "git.example.com/shop/shop-web"\n'))
+        for stage in registry.STAGES:
+            self.page_with(f"product: shop\ncomponent: web\nstage: {stage}\n")
+            for mode in ("daily", "strict"):
+                self.assertNotIn(self.page, self.validate(mode)[1])
+        for extra, code, words in (
+            ("stage: later\n", 1, "stage"), ("product: 7\n", 1, "product"),
+            ("product: shoes\n", 0, '"shoes"'), ("product: shop\ncomponent: api\n", 0, '"api"'),
+            ("product: shoes\ncomponent: api\n", 0, '"shoes"'),
+        ):
+            with self.subTest(extra=extra):
+                self.page_with(extra)
+                found, output = self.validate()
+                self.assertEqual(found, code, output)
+                lines = [line for line in output.splitlines() if self.page in line]
+                self.assertEqual(len(lines), 1, output)
+                self.assertIn(words, lines[0])
+
+    def page_with(self, extra: str) -> None:
+        write(self.repo, "Handoffs/.keep", "")
+        text = wiki_page("Tea", "See it.\n", extra=extra)
+        write(self.repo, self.page, text.replace("[[Sources/Raw clip]]", "https://example.com/a"))
+
+    def test_the_shipped_templates_are_valid_when_they_are_filled(self) -> None:
+        for name, section, kind in (
+            ("Design decision", "concepts", "concept"), ("Release", "synthesis", "synthesis"),
+        ):
+            with self.subTest(name=name):
+                text = (REPOSITORY / f"Templates/{name}.md").read_text(encoding="utf-8")
+                self.assertIn(f"type: {kind}\n", text)
+                filled = {
+                    "title": "Tea", "date": "2026-12-29", "source_wikilink": "https://example.com/a",
+                    "product": "shop", "component": "web"}
+                for token, value in filled.items():
+                    text = text.replace(f"{{{{{token}}}}}", value)
+                self.assertNotIn("{{", text)
+                write(self.repo, "pyproject.toml", (
+                    "[tool.loreloom.products.shop.components.web]\n"
+                    'repository = "git.example.com/shop/shop-web"\n'))
+                self.page_with("")
+                write(self.repo, "Wiki/synthesis/Tea.md", text) if section == "synthesis" else (
+                    write(self.repo, self.page, text))
+                write(self.repo, "index.md", "- [[Wiki/concepts/Tea]]\n- [[Wiki/synthesis/Tea]]\n")
+                for mode in ("daily", "strict"):
+                    output = self.validate(mode)[1]
+                    self.assertNotIn(f"Wiki/{section}/Tea.md", output)
+
+    def test_the_example_pages_of_a_product_need_no_settings(self) -> None:
+        names = ("Wiki/synthesis/Examples/Shop product hub.md",
+                 "Wiki/entities/Examples/Shop web.md", "Wiki/entities/Examples/Shop API.md")
+        write(self.repo, "index.md", "".join(
+            f"- [[{name.removesuffix('.md')}]]\n" for name in (*names, self.page)))
+        for name in names:
+            text = (REPOSITORY / name).read_text(encoding="utf-8")
+            self.assertIn("product: ", text)
+            write(self.repo, name, text)
+        for mode in ("daily", "strict"):
+            self.assertNotIn("Examples", self.validate(mode)[1])
+
+    def test_a_wrong_setting_of_the_vault_stops_the_validator(self) -> None:
+        for settings, code in (
+            ('kind = "work"\nreviewers = ["mei"]', 0), ('kind = "team"', 2), ("agents = []", 2),
+        ):
+            with self.subTest(settings=settings):
+                write(self.repo, "pyproject.toml", f"[tool.loreloom]\n{settings}\n")
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    self.assertEqual(self.validate()[0], code)
+                if code:
+                    self.assertIn(f"tool.loreloom.{settings.split()[0]}", error.getvalue())
 
     def test_a_page_that_cites_a_handoff_passes_without_the_checkout(self) -> None:
         code, output = self.validate()

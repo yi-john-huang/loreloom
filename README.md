@@ -9,10 +9,17 @@ The framework treats Markdown as the durable source format and separates raw evi
 
 ## 使用範圍 / Scope of use
 
-- **Personal, single-user vault.** One owner captures sources, asks questions, and makes every review decision.
-- **Life-domain personal notes.** Learning, health, travel, food, hobbies, personal finance, and similar subjects.
-- **Not for company or work-confidential data.** Keep employer, client, and other confidential work material out of the vault.
-- **Not multi-user collaboration.** There are no shared roles, no concurrent editors, and no multi-reviewer workflow.
+Each vault has one kind. `kind` in `pyproject.toml` says which one.
+
+| | Personal vault | Work vault |
+|---|---|---|
+| Setting | `kind = "personal"`, the default | `kind = "work"` |
+| Content | Notes about one life: learning, health, travel, food, hobbies, money | The products of one company: decisions, designs, releases, handoffs |
+| Who reviews | The owner | Each person in `reviewers` |
+
+- Company content belongs only in a work vault, and only after the company permits it. Private life content belongs only in a personal vault.
+- No secret and no personal data of another person belongs in any vault.
+- **Several vaults on one computer.** A personal vault and a work vault never mix: each command uses the one vault that the calling folder belongs to. [Set up a work vault](docs/WORK_VAULT.md) shows the steps and the limits.
 - **No vector database or RAG in this phase.** Agents find pages with a local ranked search (`recall`), wikilinks, and ordinary file search. The search handles Chinese, Japanese, and English, and it works offline.
 - **Strict mode is optional.** Turn it on only when a vault needs high governance: signed review, Asset hashes, and claim checks.
 
@@ -267,7 +274,8 @@ Prefer the environment variable so the committed default stays OFF. When the fea
 ## What this framework does not do
 
 - It does not automatically trust numbers, contradictions, or low-confidence pages; those always wait for the owner.
-- It does not support teams, shared review, or company and work-confidential data.
+- It does not enforce who may merge a change of a work vault. The Git host does that.
+- It does not check that your company permits the content of a work vault.
 - It does not copy entire web pages into a public repository.
 - It does not use embeddings, a vector database, or RAG in this phase.
 - It does not prescribe PARA, Zettelkasten, or a single topic taxonomy.
@@ -280,6 +288,7 @@ Prefer the environment variable so the committed default stays OFF. When the fea
 - [Output clarity ladder (sdd-mcp skill)](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md)
 - [Build your personal vault (strict mode)](docs/BUILD_YOUR_VAULT.md)
 - [Getting started](docs/GETTING_STARTED.md)
+- [Set up a work vault](docs/WORK_VAULT.md)
 - [Architecture and lifecycle](docs/ARCHITECTURE.md)
 - [Conventions](docs/CONVENTIONS.md)
 - [Frontmatter schemas](docs/FRONTMATTER.md)

@@ -227,6 +227,20 @@ class DoctorVaultTests(unittest.TestCase):
                    '[tool.loreloom.handoffs]\nprivate_remote = "yi-john-huang/loreloom"\n')
         self.assertEqual(status(framework), "FAIL")
 
+    def test_the_kind_of_the_vault_is_shown_and_checked(self) -> None:
+        for settings, status, words in (
+            ("", "PASS", "personal"),
+            ('kind = "work"\nreviewers = ["mei"]', "PASS", "work"),
+            ('kind = "team"', "FAIL", '"team"'),
+            ('kind = "work"', "FAIL", "tool.loreloom.reviewers"),
+        ):
+            with self.subTest(settings=settings):
+                self.write("pyproject.toml", f"[tool.loreloom]\n{settings}\n")
+                found = [check for check in doctor_vault.core_checks(self.repo)
+                         if check.name == "vault-kind"]
+                self.assertEqual([check.status for check in found], [status])
+                self.assertIn(words, found[0].detail)
+
     def test_a_declared_private_origin_on_another_host_passes(self) -> None:
         def check(declared: str, address: str) -> doctor_vault.Check:
             self.write("pyproject.toml",

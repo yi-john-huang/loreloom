@@ -12,9 +12,10 @@ The default is the lightweight agent-first flow in `CLAUDE.md`: the agent writes
 
 ## Scope of Use
 
-- A vault is a personal knowledge vault for one user. One owner makes every review decision; it is not a multi-user collaboration tool.
-- It holds personal notes about life domains such as learning, health, travel, food, hobbies, and money.
-- Company data and confidential work material do not belong in it.
+- Each vault has one kind, `kind` in `pyproject.toml`. A personal vault holds the notes of one owner about life domains such as learning, health, travel, food, hobbies, and money. A work vault holds the knowledge of the products of one company, for several people.
+- The owner reviews a personal vault. The people in `reviewers` review a work vault, and the Git host asks for the approval of a change.
+- Company content belongs only in a work vault that the company permits. Private life content belongs only in a personal vault. The rules on secrets and personal data stay in force for both kinds.
+- One computer can hold several vaults. Each command uses exactly one of them.
 - This phase has no vector database and no RAG. Agents find pages through `index.md`, wikilinks, and file search.
 - Strict mode is for a vault that needs high governance: signed review, Asset hashes, and claim checks. Use it only when the owner asks for it or sets `validation_mode = "strict"`.
 
@@ -24,7 +25,7 @@ Provide a durable personal knowledge system that remains useful without any part
 
 ## Target Users
 
-- **Primary:** One individual per vault, building a private, multi-topic personal knowledge vault with Obsidian or any Markdown-capable editor.
+- **Primary:** One individual with a private, multi-topic personal vault, and a product team with a private work vault, with Obsidian or any Markdown-capable editor.
 - **Secondary:** Maintainers and contributors improving the public framework with synthetic examples, policies, templates, schemas, and validators.
 - **Operational:** AI agents (Claude Code, Codex, Grok, and others) performing ingest, query, answer filing, lint, and framework-maintenance tasks under the owner's control; in strict mode, bounded capture, distillation, linking, synthesis, and audit.
 
@@ -129,9 +130,9 @@ Strict mode and shared foundations:
 
 This public repository contains framework files and synthetic, public-domain, or safely attributed examples only. Personal, confidential, proprietary, licensed, or copyrighted material belongs in a separate private repository created from the template.
 
-- Use a template-created private repository for a personal vault and independent history.
+- Use a template-created private repository for each personal vault and each work vault, with independent history.
 - Use a fork or clean framework branch only for public contributions.
-- Never merge or cherry-pick commits that mix personal notes with framework changes.
+- Never merge or cherry-pick commits that mix personal notes or company content with framework changes.
 - Before any public commit or push, inspect the complete diff for names, emails, credentials, internal URLs, local paths, private facts, and restricted source text.
 
 ## Value Propositions
@@ -150,8 +151,8 @@ Loreloom does not:
 
 - automatically trust AI-generated claims or citations;
 - provide a web server, database, vector database, embeddings store, RAG pipeline, or production build;
-- support multi-user collaboration or shared review;
-- hold company data or confidential work material;
+- enforce who approves a change of a work vault; the Git host does that;
+- check that a company permits the content of its work vault;
 - require Obsidian community plugins;
 - copy full external sources into the public repository;
 - prescribe a real-time synchronization solution;

@@ -37,6 +37,7 @@ except ImportError as exc:
 
 vaultlib = importlib.import_module(f"{__package__}.vaultlib" if __package__ else "vaultlib")
 records = importlib.import_module(f"{__package__}.records" if __package__ else "records")
+registry = importlib.import_module(f"{__package__}.registry" if __package__ else "registry")
 normalize_yaml_scalars = records.normalize_yaml_scalars
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1467,6 +1468,7 @@ def wiki_page_findings(
     warnings: list[str] = []
     indexed = linked_targets(ROOT / WIKI_INDEX_NAME)
     logged = linked_targets(ROOT / WIKI_LOG_NAME)
+    config = registry.vault_config(ROOT)
     for path in pages:
         name = relative(path)
         metadata, parse_error = load_frontmatter(path)
@@ -1480,6 +1482,18 @@ def wiki_page_findings(
         ):
             field = ".".join(str(part) for part in violation.absolute_path)
             errors.append(f"{name}: {field or 'frontmatter'}: {violation.message}")
+
+        problem = registry.review_problem(metadata, config)
+        if problem:
+            errors.append(f"{name}: {problem}")
+
+        place = [metadata.get(key) for key in ("product", "component")]
+        if "Examples" not in path.relative_to(ROOT).parts and all(
+                isinstance(value, (str, type(None))) for value in place):
+            # The page can be older than a change of the settings, so it is no error.
+            unknown = registry.unknown_place(config, *place)
+            if unknown:
+                warnings.append(f"{name}: {unknown}")
 
         section = path.relative_to(ROOT).parts[1]
         in_review_queue = section == WIKI_REVIEW_SECTION
@@ -1998,6 +2012,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    try:
+        registry.vault_config(ROOT)
+    except vaultlib.ToolError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return error.code
 
     errors, warnings = strict_findings() if mode == "strict" else daily_findings()
     errors.extend(wiki_layout_errors())

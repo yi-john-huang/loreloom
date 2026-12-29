@@ -152,7 +152,8 @@ Only `.spec/steering/` supplies shared project context. Other locally generated 
 
 - The lightweight flow is the default: the agent does the work through `ingest`, `query`, `file-answer`, and `lint`, and the owner reviews exceptions only. `query` and the `lint` report pass write nothing.
 - After every write an agent keeps `index.md` and `log.md` current and runs `uv run --locked python scripts/validate_vault.py --mode daily`.
-- A vault is personal and has one owner. Do not design multi-user review, and do not place company data or confidential work material in it.
+- A vault is a personal vault with one owner, or a work vault with listed reviewers. `kind` in `pyproject.toml` decides. Company content belongs only in a work vault, and private life content only in a personal vault. This public repository holds synthetic content only.
+- `scripts/registry.py` owns the settings of a vault, the list of the vaults of a computer, and the choice of one vault for each command. No other module chooses a vault.
 - Signed review, approval receipts, and `scripts/validate_change.py` belong to strict mode.
 - The root runs bounded lifecycle work sequentially and owns scope, decisions, writes, validation, and final reporting.
 - Custom roles are owner-approved advanced options; they remain read-only and receive exact, disjoint inputs and a required return format.

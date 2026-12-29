@@ -36,12 +36,12 @@ interval_hours = 24
 | `auto_push` | `true` lets the tool commit and push handoffs. With `false`, the tool never runs `git commit` or `git push` |
 | `branch` | The branch that holds only handoffs. It cannot be `master` or `main` |
 | `private_remote` | The repository that you declare to be private: `owner/repository` on github.com, or `git.example.com/team/repository` on another Git host. Add the port when it is not the standard one, such as `git.example.com:8443/team/repository`. The tool contacts only this repository. It does not ask the host whether the repository is private |
-| `repositories` | Names of the repositories whose coding sessions may write a handoff. The name has no owner. Letter case does not matter |
+| `repositories` | The repositories whose coding sessions may write a handoff. A personal vault can use the name without an owner, such as `my-app`, while no work vault is registered on the computer. The full name, such as `github.com/my-account/my-app`, always works. A work vault accepts only full names. Letter case does not matter |
 | `bots.<name>` | One table for each bot that may write a handoff |
 | `routine` | The one routine of the bot |
 | `interval_hours` | Hours between two runs, at most 8784 (one year). The owner brief reports a bot that is more than 12 hours late |
 
-A writer that is not listed gets exit status 3, and the tool writes nothing. An empty list refuses every writer of that kind. Keep work repositories off the list, because this vault holds personal notes only.
+A writer that is not listed gets exit status 3, and the tool writes nothing. An empty list refuses every writer of that kind. The repository of the vault itself needs no entry. List a repository of your company only in a work vault, and a private one only in a personal vault. One repository belongs to one vault.
 
 Then create the checkout one time on each computer. Repeating the command is safe:
 
@@ -69,15 +69,31 @@ uv run --locked python scripts/loreloom.py install
 
 | The installer makes | Place on macOS and Linux | Purpose |
 |---|---|---|
-| The path of the vault | `~/.config/loreloom/config.toml` | Every tool finds the vault from any folder |
+| An entry for the vault | `~/.config/loreloom/config.toml` | Every tool finds the vault of a folder |
 | The launcher | `~/.local/bin/loreloom` | `loreloom` runs the tools, for example `loreloom recall search "tea"` |
 | Links to the `recall`, `handoff`, and `pickup` skills | `~/.claude/skills/` and `~/.codex/skills/` | Claude Code and Codex know the skills in every repository |
 | One `SessionStart` hook | `~/.claude/settings.json` and `~/.codex/hooks.json` | A new session sees its open handoffs |
 
 - The installer keeps each file, hook, and setting that it did not make. It reports each item that it could not make, does the other steps, and ends with exit status 1.
-- Run the command again after you move the vault. A second run without a change does nothing.
-- The installer lists its items in `~/.config/loreloom/installed.json`. `loreloom install --uninstall` removes only those items. An item that you changed stays.
-- On Windows, the launcher is `%LOCALAPPDATA%\Programs\loreloom\loreloom.cmd`, and the path of the vault is in `%APPDATA%\loreloom\`. When Windows does not allow a link, the installer copies the skill. Run the installer again after the skill changes. Nobody has tested the installer on Windows yet.
+- Run the command again after you move the vault. A second run without a change does nothing. When the vault has no `origin`, nobody can see that it is the same one, so the old entry stays, and your other repositories cannot use the vault. The installer then names the old entry. Remove it with `loreloom --vault NAME install --uninstall`.
+- Run the command again also after the `origin` of the vault gets its first address or a new one. Until then, your other repositories cannot use the vault, and a new session there shows no open handoffs.
+- Run it one time in each vault. The vaults share one launcher, one link for each skill, and one hook for each agent. The launcher runs the newest version of the tools. An agent is connected when the `agents` setting of at least one vault names it.
+- `loreloom install --uninstall` removes the vault of the calling folder, and each item that no other vault needs. An item that you changed stays. The installer lists its items in `~/.config/loreloom/installed.json`.
+- Before the first change of a settings file, the installer keeps a private copy. The last uninstall puts those bytes back when nobody else changed the file. When an agent saves its settings at the same moment, the version of the agent stays, and the installer asks you to run it again.
+- When an installation stops in the middle, run it again, or run the uninstaller. Both know each item.
+- A vault with an older Loreloom that knows only one vault stays in the list, but its tools do not run. The installer names it. Update the framework in that vault.
+- On Windows, the launcher is `%LOCALAPPDATA%\Programs\loreloom\loreloom.cmd`, and the list of the vaults is in `%APPDATA%\loreloom\`. When Windows does not allow a link, the installer copies the skill. Run the installer again after the skill changes. Nobody has tested the installer on Windows yet.
+
+### Several vaults on one computer
+
+| Command | Result |
+|---|---|
+| `loreloom vaults` | Each vault with its name, its kind, its folder, and its agents |
+| `loreloom --vault NAME recall search "tea"` | The command uses this vault, when the calling folder belongs to no vault |
+| `loreloom vaults person LABEL` | Your label for the handoffs of a work vault |
+| `loreloom vaults tie NAME`, `loreloom vaults untie` | A repository without `origin` belongs to this vault, or to none |
+
+A command uses the vault around the calling folder, or the vault that lists its repository. [Set up a work vault](WORK_VAULT.md#which-vault-does-a-command-use) shows all rules.
 
 ### The session hook
 
@@ -115,7 +131,7 @@ Each command below starts with `uv run --locked python scripts/loreloom.py`.
 | 0 | Done |
 | 1 | The handoff exists, waits for a decision, or changed during the command. Or no command made it. Or the run has ended |
 | 2 | A wrong option, a wrong file, a wrong status, or no checkout |
-| 3 | The vault does not list the writer |
+| 3 | The vault does not list the writer. Or the folder or a path belongs to another vault |
 | 4 | A text looks like a secret or personal data |
 | 5 | The remote is not the declared private repository, or a commit that is not pushed holds something that is not a valid handoff |
 | 6 | The remote gave no answer, or the handoff has a conflict with a newer version |

@@ -24,6 +24,8 @@ testpaths = ["tests"]
 [tool.loreloom]
 # "daily" (lightweight flow) or "strict" (full governance checks).
 validation_mode = "daily"
+# What the vault is for: "personal" or "work". A work vault also needs `reviewers`.
+kind = "personal"
 
 [tool.loreloom.jev]
 enabled = false

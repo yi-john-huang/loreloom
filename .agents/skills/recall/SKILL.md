@@ -34,6 +34,9 @@ All filters combine with AND.
 | `--kind session`, `--kind run` | handoffs from coding sessions, or from bot runs |
 | `--status <status>` | one status, for example `reviewed` or `open` |
 | `--project <name>` | session handoffs of the project, and Wiki pages that name it in `tags` or `projects` |
+| `--product <name>` | pages and session handoffs of every component of one product |
+| `--component <name>` | pages and session handoffs of one component |
+| `--stage <stage>` | pages of one stage: `plan`, `requirements`, `design`, `build`, `test`, `release`, or `operate` |
 | `--bot <name>` | run handoffs of one bot |
 | `--since <YYYY-MM-DD>` | records updated on or after the date |
 | `--limit <N>` | at most N records; the default is 10 |

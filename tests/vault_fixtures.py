@@ -10,6 +10,11 @@ import subprocess
 from pathlib import Path
 from random import Random
 
+# Every command reads which vaults this computer has. No test may read or change the real
+# file, so each one starts without a registered vault.
+os.environ["LORELOOM_CONFIG_DIR"] = str(Path(__file__).resolve().parent / "no user settings")
+os.environ.pop("LORELOOM_VAULT", None)
+
 
 def write(root: Path, relative_path: str, content: str) -> Path:
     path = root / relative_path

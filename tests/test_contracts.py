@@ -11,10 +11,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import loreloom, recall, vaultlib
 
-from tests.vault_fixtures import HANDOFF_CONFIG, git, handoff, make_vault, wiki_page, write
+from tests.test_install import InstallCase, make_tool_vault
+from tests.vault_fixtures import (
+    HANDOFF_CONFIG, git, handoff, make_repository, make_vault, wiki_page, write,
+)
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 SKILLS = REPOSITORY / ".agents" / "skills"
@@ -300,10 +304,18 @@ class HandoffSkillTests(unittest.TestCase):
         (example,) = re.findall(r"```json\n(.*?)```", self.bots, re.DOTALL)
         with tempfile.TemporaryDirectory() as folder:
             path = write(Path(folder), "state.json", example)
-            self.assertTrue(loreloom.handoff.read_state(path, ()))
+            self.assertTrue(loreloom.handoff.read_state(path.name, path.read_bytes(), ()))
 
     def test_the_bot_guide_is_short(self) -> None:
         self.assertLessEqual(vaultlib.estimate_tokens(self.bots), 1500)
+
+    def test_the_skills_protect_the_page_of_each_person(self) -> None:
+        for name in ("ingest", "file-answer"):
+            with self.subTest(name=name):
+                text = steps(name)
+                self.assertIn("a person in `reviewed_by`", text)
+                self.assertIn("a reviewer of a work vault", text)
+                self.assertNotIn("or `reviewed_by: owner`", text)
 
     def test_the_guides_name_the_skills(self) -> None:
         for name in ("CLAUDE.md", "README.md"):
@@ -323,12 +335,120 @@ class DamagedNoteTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(REPOSITORY / "scripts/loreloom.py"),
                  "recall", "search", "tea"],
-                env=os.environ | {"LORELOOM_VAULT": str(vault)},
+                cwd=folder, env=os.environ | {"LORELOOM_VAULT": str(vault)},
                 capture_output=True, encoding="utf-8",
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Wiki/concepts/Good.md", result.stdout)
         self.assertIn("skipped Wiki/concepts/Bad.md: invalid frontmatter YAML", result.stderr)
+
+
+GUIDES = (
+    "README.md", "CLAUDE.md", "AGENTS.md", *(
+        f"docs/{path.name}" for path in sorted((REPOSITORY / "docs").glob("*.md"))),
+    *(f".spec/steering/{name}.md" for name in ("product", "structure", "tech")),
+)
+# Each one says that every vault has one user, or that no vault can hold work material.
+OLD_SCOPE = (
+    r"\bsingle-user\b", r"vault for one user", r"for one user only",
+    r"not (?:a tool )?for multi-user", r"not multi-user", r"support multi-user collaboration",
+    r"does not support teams", r"not for company", r"not (?:put|add|hold) company",
+    r"company data and confidential work material do not belong",
+    r"^- hold company data", r"out of every vault", r"a vault is personal and has one owner",
+    r"because this vault holds personal notes only", r"^keep the vault personal",
+    r"keep employer, client",
+)
+
+
+class TwoKindsTests(unittest.TestCase):
+    """The documents describe a personal vault and a work vault."""
+
+    def test_no_guide_says_that_every_vault_is_personal(self) -> None:
+        for name in GUIDES:
+            text = read(REPOSITORY / name)
+            for pattern in OLD_SCOPE:
+                with self.subTest(name=name, pattern=pattern):
+                    self.assertIsNone(re.search(pattern, text, re.IGNORECASE | re.MULTILINE))
+
+    def test_the_guides_say_what_belongs_where(self) -> None:
+        for name in ("README.md", "CLAUDE.md", "AGENTS.md", "docs/PRIVACY.md",
+                     "docs/WORK_VAULT.md", "docs/ARCHITECTURE.md", "docs/HANDOFFS.md",
+                     *(f".spec/steering/{part}.md" for part in ("product", "structure", "tech"))):
+            with self.subTest(name=name):
+                text = read(REPOSITORY / name)
+                self.assertIn("personal vault", text)
+                self.assertIn("work vault", text)
+        for name in ("README.md", "CLAUDE.md", "docs/PRIVACY.md", "docs/WORK_VAULT.md"):
+            with self.subTest(name=name):
+                text = read(REPOSITORY / name)
+                self.assertRegex(text, r"(?i)company content belongs only in a work vault")
+                self.assertRegex(text, r"(?i)private life content belongs only in a personal vault")
+                self.assertRegex(text, "No secret and no personal data of another person belongs in any vault")
+
+    def test_the_release_list_has_the_check_by_a_person(self) -> None:
+        checks = read(REPOSITORY / "docs/PUBLISHING.md").partition("## Release checklist")[2]
+        self.assertRegex(checks, r"- \[ \] A person read each example[^\n]*synthetic")
+
+    def test_the_work_guide_names_the_rules_that_the_tool_cannot_enforce(self) -> None:
+        text = read(REPOSITORY / "docs/WORK_VAULT.md")
+        for words in ("written permission", "GitHub", "GitLab", "one approval",
+                      "does not enforce", "can still open"):
+            with self.subTest(words=words):
+                self.assertIn(words, text)
+
+
+@unittest.skipIf(os.name == "nt", "runs the shell launcher")
+class WorkVaultGuideTests(InstallCase):
+    """Follow docs/WORK_VAULT.md in a temporary home folder that has a personal vault."""
+
+    def blocks(self, language: str) -> list[str]:
+        text = read(REPOSITORY / "docs/WORK_VAULT.md")
+        return re.findall(rf"^```{language}\n(.*?)^```", text, re.MULTILINE | re.DOTALL)
+
+    def run_line(self, line: str, folder: Path) -> str:
+        line = line.replace("uv run --locked python", sys.executable)
+        line = line.replace("loreloom ", f"{shlex.quote(str(self.launcher))} ", 1) if line.startswith(
+            "loreloom ") else line
+        result = subprocess.run(
+            ["sh", "-c", line], cwd=folder, env=self.environment(),
+            capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, f"{line}\n{result.stdout}{result.stderr}")
+        return result.stdout
+
+    def test_the_steps_give_two_vaults_that_stay_apart(self) -> None:
+        self.install()  # The personal vault is there first.
+        shop = make_tool_vault(self.root / "shop-wiki")
+        (settings,) = self.blocks("toml")
+        self.assertIn('kind = "work"', settings)
+        write(shop, "pyproject.toml", settings)
+        make_repository(shop, "https://git.example.com/shop/shop-wiki")
+        for vault in (self.vault, shop):  # The launcher can run the tools of each one.
+            shutil.copytree(REPOSITORY / "schemas", vault / "schemas")
+        write(shop, ".gitignore", "/Handoffs/\n/.loreloom/\n/.venv\n")
+        write(shop, "Wiki/concepts/Tea.md", wiki_page("Checkout of the shop"))
+        git(shop, "add", ".")
+        git(shop, "commit", "--quiet", "--message", "a")
+        web = make_repository(self.root / "shop-web", "https://git.example.com/shop/shop-web")
+        write(web, "a.txt", "a")
+        git(web, "add", ".")
+        git(web, "commit", "--quiet", "--message", "a")
+        draft = write(web, "draft.md", "".join(
+            f"## {name}\n\nText.\n\n" for name in loreloom.handoff.SESSION_SECTIONS))
+        lines = [line for block in self.blocks("sh") for line in block.splitlines()
+                 if "loreloom" in line and "git clone" not in line]
+        self.assertGreaterEqual(len(lines), 4)
+        shown = "".join(self.run_line(line, shop) for line in lines)
+        self.assertIn("work", shown)
+        self.assertIn("personal", shown)
+        path = Path(self.run_line(
+            f"loreloom handoff write session --agent codex --title Checkout --from {shlex.quote(str(draft))}",
+            web).splitlines()[0])
+        self.assertTrue(path.is_relative_to(shop / "Handoffs/projects/shop-web"))
+        self.assertIn("person: ", path.read_text(encoding="utf-8"))
+        found = self.run_line("loreloom recall search checkout --product shop", web)
+        self.assertIn("Handoffs/projects/shop-web/", found)
+        self.assertNotIn("Checkout", self.run_line(
+            f"loreloom --vault {shlex.quote(str(self.vault))} recall search checkout", self.root))
 
 
 @unittest.skipIf(
@@ -408,6 +528,75 @@ class HandoffGuardTests(unittest.TestCase):
         passed, output = self.guard()
         self.assertFalse(passed)
         self.assertIn("handoffs.enabled", output)
+
+    def test_a_record_in_another_tracked_folder_fails(self) -> None:
+        work_item = "---\ntype: work-item\ntitle: Real\n---\n"
+        for name, text in (
+            ("docs/Real 整理.md", handoff("Real")), ("Wiki/concepts/a.MD", handoff("Real")),
+            ("notes.md", handoff("Real").replace("type: handoff", '"type": "handoff"')),
+            ("Projects/item.md", work_item),
+            ("Templates/Handoff session.md", handoff("Real")),
+            ("Templates/Handoff run.md", handoff("Real", kind="run", owner="demo-bot")),
+        ):
+            with self.subTest(name=name):
+                write(self.vault, name, text)
+                self.commit()
+                passed, output = self.guard()
+                self.assertFalse(passed)
+                self.assertIn(name, output)
+                git(self.vault, "rm", "--quiet", name)
+                self.commit()
+        write(self.vault, "tests/data/1.md", handoff("Fixture"))
+        write(self.vault, "examples/item.md", work_item)
+        for name in ("Handoff session.md", "Handoff run.md"):
+            write(self.vault, f"Templates/{name}", read(REPOSITORY / "Templates" / name))
+        write(self.vault, "docs/guide.md", "Text.\n\n```yaml\n---\ntype: handoff\n---\n```\n")
+        self.commit()
+        self.assertEqual(self.guard(), (True, ""))
+
+    def test_a_record_is_found_as_every_reader_finds_it(self) -> None:
+        text = handoff("Real")
+        for name, record in (
+            ("a byte order mark", "\ufeff" + text),
+            ("a value on the next line", text.replace("type: handoff", "type:\n  handoff")),
+            ("a late field", text.replace("---\n", "---\n#" + "x" * 5000 + "\n", 1)),
+        ):
+            with self.subTest(name=name):
+                write(self.vault, "docs/real.md", record)
+                self.commit()
+                self.assertIn("docs/real.md", self.guard()[1])
+        write(self.vault, "docs/real.md", "Clean text that nobody committed.\n")
+        self.assertIn("docs/real.md", self.guard()[1])
+        self.commit()
+        self.assertEqual(self.guard(), (True, ""))
+        write(self.vault, "docs/real.md", text)
+        self.assertIn("docs/real.md", self.guard()[1])
+
+    def test_a_guard_that_cannot_read_the_files_fails(self) -> None:
+        run = vaultlib.run_git
+        write(self.vault, "docs/real.md", handoff("Real"))
+        self.commit()
+        for word in ("grep", "show"):
+            def failing(folder: Path, *words: str, **options: object) -> object:
+                return run(folder, *(("--no-option",) if words[0] == word else words), **options)
+
+            with self.subTest(command=word), mock.patch.object(vaultlib, "run_git", failing):
+                self.assertIn("cannot read the tracked files", vaultlib.handoff_guard(self.vault)[0])
+
+    def test_the_public_framework_never_has_handoffs(self) -> None:
+        make_vault(self.vault, HANDOFF_CONFIG)
+        git(self.vault, "remote", "add", "origin", "https://github.com/someone/notes")
+        self.assertEqual(self.guard(), (True, ""))
+        git(self.vault, "remote", "set-url", "origin",
+            f"https://{loreloom.handoff.registry.PUBLIC_FRAMEWORK}.git")
+        passed, output = self.guard()
+        self.assertFalse(passed)
+        self.assertIn("public framework", output)
+
+    def test_the_shipped_files_pass(self) -> None:
+        self.assertEqual(
+            [problem for problem in vaultlib.handoff_guard(REPOSITORY)
+             if "cannot list the tracked files" not in problem], [])
 
     def test_the_guard_and_the_new_tests_are_gates(self) -> None:
         script = read(REPOSITORY / "scripts/check_local.sh")

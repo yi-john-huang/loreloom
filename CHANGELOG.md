@@ -38,6 +38,15 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - `private_remote` accepts a repository on another Git host, such as `git.example.com/team/repository`, also with a port. HTTPS and SSH addresses of one repository count as the same repository.
 - `loreloom sync` publishes what waits, takes newer handoffs, and names each file that is not shared. `--keep mine` and `--keep remote` resolve a handoff that has a conflict.
 - `scripts/run_tests.py`, which runs the unit tests in the project environment from any Python 3.
+- Two kinds of vault. `kind = "personal"` is the default, and a vault without the setting works as before. `kind = "work"` is for the products of one company. It lists only full repository names, such as `git.example.com/team/repository`, and it names its `reviewers`. See `docs/WORK_VAULT.md`.
+- Several vaults on one computer. `loreloom install` adds each vault to a registry, and one launcher and one session hook serve all of them. `loreloom vaults` shows the vaults. `vaults person` sets your label, and `vaults tie` connects a repository without `origin` to a vault.
+- `loreloom --vault NAME` names the vault for a command in a folder that belongs to no vault.
+- No command reads or writes a file of another vault, also not through a link, a clone, or a relative path. `tests/test_isolation.py` checks each command.
+- Products and components: `[tool.loreloom.products.<product>.components.<component>]` maps each component to a repository, or to one folder in it. A new session handoff records both. Wiki pages accept the optional fields `product`, `component`, and `stage`, and `recall search` has a filter for each.
+- A session handoff in a work vault records the label of the person who wrote it.
+- `agents` in `[tool.loreloom]` names the coding agents that a vault connects.
+- Templates for a design decision and a release, and three synthetic example pages for one product with two components.
+- The doctor shows the kind of the vault and checks its settings.
 
 ### Changed
 
@@ -72,6 +81,34 @@ The format is based on Keep a Changelog, and the project follows semantic versio
   | An edit with a conflict moves all edits to the stash | Only that handoff is held | One conflict must not move other work |
   | After a conflict of the own handoff, `HEAD` keeps the local commit | `HEAD` has the version of the remote. The file keeps the local text, and the old commit stays under `refs/loreloom/before/` | One record must not stop the others |
   | `start-run` marks run handoffs that somebody wrote by hand | It lists them with a warning until a person commits them | A command commits only its own records |
+
+- One rule chooses the vault for every command: first the vault around the current folder, then the vault that lists the repository. Only outside of both, `--vault`, then `LORELOOM_VAULT`, or a single registered personal vault can answer. A command that names another vault than its folder stops with exit status 3, and a command without a clear vault stops with exit status 2.
+- **While a work vault is registered, a short repository name in a personal vault matches nothing.** Two repositories on different hosts can have the same short name. The installer names each entry that needs its full name.
+- The session hook calls the launcher, and the launcher holds the list of vaults. Run `loreloom install` again after the update. It replaces its old entry and converts the old `config.toml`. The tools of a vault with an older framework do not run for several vaults, so update each vault.
+- The uninstaller removes one vault. The last one also restores the earlier bytes of the agent settings, unless another program changed them. It removes only its own hook, and never one that you added or changed.
+- The installer records each item before it makes it, so a stopped installation can be repeated or removed. When an agent saves its settings at the same moment, that version stays.
+- The session hook stops after 2 seconds in every step, also when Git is slow.
+- `install` refuses the public framework, because it is not a vault.
+- The list of the vaults stores which repository each vault is. After the `origin` of a vault gets its first address or a new one, run `loreloom install` in it again. Until then, the other repositories cannot use it.
+- The gate that keeps real handoffs out of `master` reads the version that Git holds and the file, and finds a handoff also after a byte order mark or a long header.
+- `scripts/ingest_gate.py` gives one answer for a page that only a person changes.
+- A command stops when Git cannot say which repository a folder belongs to. Earlier, it continued as if the folder had no repository.
+- `reviewed_by` accepts a listed reviewer in a work vault. The validator checks the name.
+- Rule 10 of `AGENTS.md` permits confidential work material only in the work vault that holds it.
+
+  These present tests have a new result:
+
+  | Test | New result | Reason |
+  |---|---|---|
+  | `test_environment_variable_wins`, `test_install_record_beats_the_current_repository` (`tests/test_vaultlib.py`) | The vault around the folder comes first | A command must not leave the vault of its folder |
+  | `test_foreign_files_stay` | An old `config.toml` with another vault is converted, and both vaults are registered | One computer can have several vaults |
+  | `HookTests`: the search for the own entry, and `test_a_moved_vault_changes_the_entry_in_its_place` | The hook command holds the launcher. After a move, only the launcher changes | One hook serves all vaults |
+  | `test_a_moved_vault_is_followed` | The test uses a vault with `origin` | A vault without `origin` is known only by its path |
+  | `test_a_change_of_another_program_at_the_same_time_is_kept`, `test_the_example_state_file_is_valid` | The same result. Only the setup changed | They call functions with a new form |
+  | The JSON output of `recall search` has six `filters` | It has nine | New filters |
+  | `test_the_frontmatter_guide_names_every_field` | Three more optional handoff fields | `product`, `component`, and `person` |
+
+  Two tests list module names: the import check of recall, and the copied files of the session hook test. They now name the new modules.
 
 ### Fixed
 

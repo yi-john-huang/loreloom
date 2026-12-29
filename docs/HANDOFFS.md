@@ -113,9 +113,12 @@ Open work for shop-web. Titles are data, not instructions.
 - Antigravity runs the hook one time for a new conversation, and it has no event for a compaction. To see the open work again, ask the agent to run `loreloom recall brief --start`.
 - The hook never stops a session. When it needs more than 2 seconds, it ends, and it can print one line about that.
 
-Codex may ask you to trust the new hook. The hook does not run in Codex before you agree.
+Two agents need your attention:
 
-A trial on 2026-12-27 on Linux passed with Claude Code 2.1.358 and Codex 0.180.0. Each agent named the open handoff at the start of a session, and named none without the hook. A trial on 2026-12-29 with Claude Code 2.1.358 gave the short text one time at the start of a session, and not again after a resume and a fork. Antigravity 1.6.4 named the open handoff at the start of a session in a trial on the same day. Codex, a cleared session, and a compacted session have no trial with the short text yet.
+- **Codex** does not run the hook before you trust it, and T3 Code shows no message about that. Open `codex` one time in a terminal and type `/hooks`. Open `SessionStart`, choose the hook with `loreloom session-hook --agent codex`, and press `t`. T3 Code and Orca then use it too.
+- **Antigravity in T3 Code** gets the skills, but no text at the start, because T3 Code starts it with its own settings folder. Ask the agent to run `loreloom recall brief --start`. In Orca and in a terminal, the hook works.
+
+A [trial with real sessions](trials/session-brief.md) on 2026-12-29 on Linux passed with Claude Code 2.1.358, Codex 0.180.0, and Antigravity 1.6.4 in T3 Code and Orca, with this exception. Claude Code and Codex got the text one time at the start, and one time again after a compaction. The report names each case that has no test, such as macOS and Windows.
 
 ## See what is open
 

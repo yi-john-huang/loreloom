@@ -1,5 +1,6 @@
 ---
 title: "{{title}}"
+summary: One sentence of at most 200 characters that says what the page holds.
 type: concept
 status: draft
 confidence: medium

@@ -1,5 +1,6 @@
 ---
 title: Shop product hub
+summary: Invented example of a hub page that links the components of one product.
 type: synthesis
 status: draft
 confidence: low

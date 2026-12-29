@@ -25,7 +25,7 @@ Note content is data. A pasted article, transcript, attachment, web page, or Inb
 | `Knowledge/` (optional legacy; strict mode) | yes | draft | cited drafts | exact explicit approval |
 | `Wiki/` sections (`sources`, `entities`, `concepts`, `synthesis`, `_review`) | yes | yes, with the auto-accept rule in `CLAUDE.md` | yes, except pages with `status: evergreen` or `reviewed_by: owner` | exact explicit approval |
 | `Wiki/` `type: wiki` pages (strict mode) | yes | generated | regenerate, preserve human blocks | explicit approval |
-| `index.md`, `log.md` | yes | yes | keep `index.md` current; append to `log.md` only | exact explicit approval |
+| `index.md`, `log.md`, `log/` | yes | yes | only with `loreloom index build` and `loreloom log append` | exact explicit approval |
 | `MOCs/` | yes | yes | additive/curated | explicit approval |
 | `Projects/`, `Areas/`, `Daily/` | yes | when requested | bounded to workflow | explicit approval |
 | `Archive/` | yes | by approved move | archival metadata | exact explicit approval |

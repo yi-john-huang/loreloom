@@ -50,7 +50,7 @@ def wiki_page(
     body: str = "Tea is a drink made from leaves.\n",
 ) -> str:
     return (
-        f"---\ntitle: {title}\ntype: {page_type}\nstatus: {status}\n"
+        f"---\ntitle: {title}\nsummary: About tea.\ntype: {page_type}\nstatus: {status}\n"
         f"confidence: {confidence}\nsources:{sources}\nupdated: 2026-10-11\n"
         f"{extra}---\n\n# {title}\n\n{body}"
     )
@@ -399,6 +399,78 @@ class IngestGateTests(VaultTestCase):
                 self.assertEqual("Wiki/_review/" in output, is_protected, output)
                 findings = lint_wiki.lint_findings(date(2026, 10, 12), 180)
                 self.assertEqual(bool(findings["gate"]), is_problem, findings)
+
+    def test_the_month_files_are_part_of_the_log(self) -> None:
+        """The validator and the lint read them. A link in a log is no link to an orphan."""
+        self.write("index.md", "- [[Wiki/concepts/Tea]]\n")
+        self.write("Wiki/concepts/Tea.md", wiki_page())
+        self.write("Wiki/_review/Cup.md", wiki_page("Cup"))
+        self.write("log.md", "# Log\n\n- [[log/2026-10]]\n")
+        self.write("log/2026-10.md", "# Log 2026-10\n")
+        _code, output = self.run_validator("--mode", "daily")
+        self.assertIn("Cup.md: review-queue page is not recorded", output)
+        self.write("log/2026-10.md", (
+            "# Log 2026-10\n\n## [2026-10-11] ingest | Tea\n\n- Needs review: "
+            "[[Wiki/_review/Cup]] — draft.\n- Created: [[Wiki/concepts/Tea]]\n"))
+        code, output = self.run_validator("--mode", "daily")
+        self.assertEqual((code, "not recorded" in output), (0, False), output)
+        self.write("log/2026-11.md", "- [[Wiki/concepts/Nowhere]]\n")
+        self.assertIn("log/2026-11.md: unresolved wikilink", self.run_validator("--mode", "daily")[1])
+        findings = lint_wiki.lint_findings(date(2026, 10, 12), 180)
+        self.assertEqual(findings["orphan"], ["Wiki/concepts/Tea.md"])
+        self.assertIn("log/2026-11.md: unresolved wikilink", " ".join(findings["broken"]))
+
+    @unittest.skipIf(os.name == "nt", "makes links")
+    def test_the_log_of_another_vault_is_not_read(self) -> None:
+        """A link and another repository can bring it in. The validator and the lint skip it."""
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        text = "- [[Wiki/concepts/Secret plan]] [[Wiki/_review/Cup]] [[Wiki/concepts/Tea]]\n"
+        foreign = {name: Path(other.name) / name for name in ("log.md", "log/2026-10.md")}
+        (Path(other.name) / "log").mkdir()
+        for path in foreign.values():
+            path.write_text(text, encoding="utf-8")
+        self.write("index.md", "- [[Wiki/concepts/Tea]]\n")
+        self.write("Wiki/concepts/Tea.md", wiki_page())
+        self.write("Wiki/_review/Cup.md", wiki_page("Cup"))
+        (self.repo / "log.md").unlink(missing_ok=True)
+        folder, page = self.repo / "log", self.repo / "log.md"
+
+        def links() -> None:
+            folder.mkdir()
+            (folder / "2026-10.md").symlink_to(foreign["log/2026-10.md"])
+            page.symlink_to(foreign["log.md"])
+
+        def repository() -> None:
+            page.unlink()
+            (folder / "2026-10.md").unlink()
+            self.write("log/2026-10.md", text)
+            (folder / ".git").mkdir()
+
+        def linked_folder() -> None:
+            shutil.rmtree(folder)
+            folder.symlink_to(foreign["log/2026-10.md"].parent)
+
+        for bring_in in (links, repository, linked_folder):
+            with self.subTest(case=bring_in.__name__):
+                bring_in()
+                output = self.run_validator("--mode", "daily")[1]
+                self.assertNotIn("Secret", output)
+                self.assertIn("Cup.md: review-queue page is not recorded", output)
+                findings = lint_wiki.lint_findings(date(2026, 10, 12), 180)
+                self.assertNotIn("Secret", str(findings))
+                self.assertEqual(findings["orphan"], ["Wiki/concepts/Tea.md"])
+
+    def test_the_copies_of_replaced_files_are_no_notes(self) -> None:
+        self.write("index.md", "- [[Wiki/concepts/Tea]]\n")
+        self.write("log.md", "# Log\n")
+        self.write("Wiki/concepts/Tea.md", wiki_page())
+        before = self.run_validator("--mode", "daily")
+        self.assertEqual(before[0], 0, before[1])
+        self.write(".loreloom/before/1-index.md", "- [[Wiki/concepts/Gone]] [[Wiki/concepts/Tea]]\n")
+        self.assertEqual(self.run_validator("--mode", "daily"), before)
+        findings = lint_wiki.lint_findings(date(2026, 10, 12), 180)
+        self.assertEqual(findings["orphan"], ["Wiki/concepts/Tea.md"])
 
     def test_the_page_of_a_person_gets_one_answer(self) -> None:
         for status, reviewer in (("evergreen", "owner"), ("reviewed", "owner"), ("evergreen", None)):

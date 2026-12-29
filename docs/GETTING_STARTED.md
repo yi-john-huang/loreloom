@@ -18,8 +18,8 @@ Portable Obsidian settings are already committed: attachments use `Assets/`, lin
 
 1. Put one Markdown file in `Sources/`. It needs no frontmatter.
 2. Open the repository root in your agent and say: "ingest `Sources/<file name>.md`".
-3. Check the result: new pages under `Wiki/`, one new line per page in `index.md`, and one new entry in `log.md`.
-4. Read any `Needs review:` line in `log.md`. A page with numbers, a contradiction, or less than high confidence waits there as a draft.
+3. Check the result: new pages under `Wiki/`, one new line per page in `index.md`, and one new entry in the log, for example in `log/2026-12.md`.
+4. Read any `Needs review:` line in the log. A page with numbers, a contradiction, or less than high confidence waits there as a draft.
 5. Ask a question about the source. When the answer is good, say "file it".
 6. Say "lint" for a health report.
 7. Run `uv run --locked python scripts/validate_vault.py --mode daily`.

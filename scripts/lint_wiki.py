@@ -24,7 +24,7 @@ vaultlib = recall.vaultlib
 DEFAULT_STALE_DAYS = 180
 SECTIONS = (
     ("broken", "Broken or ambiguous wikilinks"),
-    ("orphan", "Orphan pages (no inbound link except index.md and log.md)"),
+    ("orphan", "Orphan pages (no inbound link except index.md and the log)"),
     ("unindexed", "Pages missing from index.md"),
     ("contradiction", "Unresolved contradictions"),
     ("gate", "Reviewed pages that fail the auto-accept rule, with no person in reviewed_by"),
@@ -40,9 +40,11 @@ def lint_findings(today: date, stale_days: int) -> dict[str, list[str]]:
     pages = validate_vault.wiki_pages()
     config = registry.vault_config(root)
     findings: dict[str, list[str]] = {key: [] for key, _ in SECTIONS}
-    findings["broken"] = validate_vault.wikilink_errors(pages)
+    logs = validate_vault.log_paths()
+    findings["broken"] = validate_vault.wikilink_errors(
+        [*pages, *(path for path in logs if path.is_file())])
 
-    navigation = {root / validate_vault.WIKI_INDEX_NAME, root / validate_vault.WIKI_LOG_NAME}
+    navigation = {root / validate_vault.WIKI_INDEX_NAME, *logs}
     inbound: set[str] = set()
     for path in validate_vault.all_note_paths():
         if path in navigation:

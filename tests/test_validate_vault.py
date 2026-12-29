@@ -2197,7 +2197,7 @@ class HandoffValidationTests(unittest.TestCase):
         self.cite("Handoffs/projects/demo/1")
 
     def cite(self, target: str) -> None:
-        text = wiki_page("Tea", f"See [[{target}]].\n")
+        text = wiki_page("Tea", f"See [[{target}]].\n", summary="About tea.")
         write(self.repo, self.page, text.replace("Sources/Raw clip", target))
 
     def add_handoffs(self) -> None:
@@ -2217,6 +2217,21 @@ class HandoffValidationTests(unittest.TestCase):
         self.assertIn("2 handoffs", output)
         self.assertNotIn("warning", output)
         self.assertNotIn("Handoffs/", output)
+
+    def test_the_summary_of_a_page(self) -> None:
+        for summary, is_valid in (
+            ("x", True), ("x" * 200, True), ("茶" * 200, True), ("x" * 201, False),
+            ("茶" * 201, False), ('""', False), ('"  "', False), ("[a]", False),
+        ):
+            with self.subTest(summary=summary[:3], length=len(summary)):
+                write(self.repo, self.page, wiki_page("Tea", summary=summary))
+                code, output = self.validate("daily")
+                self.assertEqual(code, 0 if is_valid else 1, output)
+                self.assertEqual("Wiki/concepts/Tea.md: summary" in output, not is_valid, output)
+                self.assertNotIn("no summary", output)
+        write(self.repo, self.page, wiki_page("Tea"))
+        code, output = self.validate("daily")
+        self.assertEqual((code, output.count("Tea.md: page has no summary")), (0, 1), output)
 
     def test_the_product_the_component_and_the_stage_of_a_page(self) -> None:
         write(self.repo, "pyproject.toml", (
@@ -2241,7 +2256,7 @@ class HandoffValidationTests(unittest.TestCase):
 
     def page_with(self, extra: str) -> None:
         write(self.repo, "Handoffs/.keep", "")
-        text = wiki_page("Tea", "See it.\n", extra=extra)
+        text = wiki_page("Tea", "See it.\n", extra=extra, summary="About tea.")
         write(self.repo, self.page, text.replace("[[Sources/Raw clip]]", "https://example.com/a"))
 
     def test_the_shipped_templates_are_valid_when_they_are_filled(self) -> None:

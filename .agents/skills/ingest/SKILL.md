@@ -1,11 +1,11 @@
 ---
 name: ingest
-description: Default lightweight Loreloom flow for adding one source to the vault. Searches with recall for related pages, writes or updates Wiki pages, applies the auto-accept rule with scripts/ingest_gate.py, then updates index.md and log.md. Use when the owner says ingest, add, process, or summarize a source. Never changes existing files in Sources/.
+description: Default lightweight Loreloom flow for adding one source to the vault. Searches with recall for related pages, writes or updates Wiki pages, applies the auto-accept rule with scripts/ingest_gate.py, then builds index.md and adds a log entry. Use when the owner says ingest, add, process, or summarize a source. Never changes existing files in Sources/.
 ---
 
 # Ingest
 
-Take one source from raw evidence to Wiki pages. Handle one source per run. A small batch of related sources is allowed when the owner asks for it; give each source its own `log.md` entry.
+Take one source from raw evidence to Wiki pages. Handle one source per run. A small batch of related sources is allowed when the owner asks for it; give each source its own log entry.
 
 ## Inputs
 
@@ -36,6 +36,7 @@ The owner names one of these:
    - Put every claim in your own words and keep it traceable to the source. Do not add a fact from model memory.
    - Put the raw file in `sources` as a wikilink, for example `"[[Sources/My article]]"`.
    - Set `confidence`: `high` when the source states the claim directly and the vault holds the source text; `medium` when the source is a paraphrase, an excerpt, or a reference only; `low` when the claim is your inference.
+   - Write `summary`: one sentence of at most 200 characters that says what the page holds. The index and the search show it. A summary of an existing page changes only when the content of the page changed.
    - Set `updated` to today. Add `agent: <your agent name>` on pages you create.
 6. Record contradictions. When the source conflicts with an existing page, do not overwrite the old claim. Add a `## Contradictions` section to the affected page. State both claims and cite both sources. Add the other page or source to the `contradicts` frontmatter list.
 7. Run the gate on every page you created or changed:
@@ -46,20 +47,26 @@ The owner names one of these:
 
 8. Set the status from the gate result.
    - `accept`: set `status: reviewed` and `reviewed_by: agent`. No owner action is needed.
-   - `review`: set `status: draft` and leave the page in its section. Add a `Needs review:` line with the reason to the `log.md` entry.
+   - `review`: set `status: draft` and leave the page in its section. Add a `Needs review:` line with the reason to the log entry.
    - Also send a page to review when you see a quantity written in words, a date you could not verify, or a conflict that the gate did not detect. The gate is a floor.
-   - Never edit a page that has `status: evergreen` or a person in `reviewed_by` (`owner`, or a reviewer of a work vault). Write the proposed new version to `Wiki/_review/<Title> (proposed update).md` with `status: draft`, and add a `Needs review:` line to `log.md`.
+   - Never edit a page that has `status: evergreen` or a person in `reviewed_by` (`owner`, or a reviewer of a work vault). Write the proposed new version to `Wiki/_review/<Title> (proposed update).md` with `status: draft`, and add a `Needs review:` line to the log entry.
    - Never set `status: evergreen`, and never write the name of a person in `reviewed_by`. Only that person does that.
-9. Update `index.md`. Find the line of a page with a text search for its title. Add or correct one line per page in the matching section: wikilink, dash, one-sentence summary. Do not list pages that are in `Wiki/_review/`.
-10. Append one entry to the end of `log.md`:
+9. Build the index. Never change it by hand:
 
-    ```markdown
-    ## [YYYY-MM-DD] ingest | <source title>
+   ```sh
+   uv run --locked python scripts/loreloom.py index build
+   ```
 
+   When the command says that somebody wrote the index, leave the file as it is, and tell the owner.
+10. Add one log entry. The command writes the heading, the file of the month, and its link. It reads the text from the lines before `ENTRY`:
+
+    ```sh
+    uv run --locked python scripts/loreloom.py log append --action ingest --subject "<source title>" --body - <<'ENTRY'
     - Source: [[Sources/<source file>]]
     - Created: [[Wiki/sources/<page>]] with status reviewed.
     - Updated: [[Wiki/concepts/<page>]] with status draft.
     - Needs review: [[Wiki/concepts/<page>]] — <reason from the gate>.
+    ENTRY
     ```
 
 11. Run `uv run --locked python scripts/validate_vault.py --mode daily`. Fix every error. Report every warning.

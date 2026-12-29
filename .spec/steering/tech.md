@@ -20,7 +20,7 @@ Read-only readiness doctor
 Owner review of exceptions, commit, and local checks (scripts/check_local.sh)
 ```
 
-There is no application server, database, API, container, compiled bundle, or production build artifact. This phase has no vector database and no RAG; agents find pages through `index.md`, wikilinks, and file search.
+There is no application server, database, API, container, compiled bundle, or production build artifact. This phase has no vector database and no RAG; agents find pages with a local ranked search (`recall`), wikilinks, and file search.
 
 ## Technology Stack
 
@@ -31,7 +31,7 @@ There is no application server, database, API, container, compiled bundle, or pr
 | Relationships | Obsidian wikilinks | Vault-root knowledge graph links |
 | Authoring | Obsidian or any Markdown editor | Committed portable core defaults; no community plugin required |
 | Schema | JSON Schema Draft 2020-12 | Machine-readable frontmatter contracts for lifecycle notes and lightweight Wiki pages |
-| Navigation | `index.md` and `log.md` | Page list that agents read first; append-only history and review notes |
+| Navigation | `scripts/wiki_files.py`: `index.md` and `log/` | Page list for people, built from the summaries; append-only history and review notes, one file for each month |
 | Validation language | Python | Vault and change-boundary command-line tools |
 | Environment manager | uv | Python installation, dependency sync, and locked execution |
 | Tests | `unittest` | Standard-library guardrail and regression tests; `pytest` is locked as an optional runner |
@@ -98,7 +98,7 @@ Both modes check lightweight Wiki pages, which are the pages inside `Wiki/source
 - `status: reviewed` or `evergreen` requires at least one source;
 - each source is a wikilink or an absolute HTTP(S) URL;
 - no second directory that differs from `Wiki/` only by letter case;
-- warnings for a draft with no sources, a page missing from `index.md`, and a review-queue page not recorded in `log.md`.
+- warnings for a draft with no sources, a page without a summary, a page missing from `index.md`, and a review-queue page not recorded in the log.
 
 Strict mode adds Wiki source citation rules and title/filename consistency for those pages. A page elsewhere under `Wiki/` is a legacy `type: wiki` generated page and keeps its strict-mode rules.
 

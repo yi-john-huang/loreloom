@@ -12,7 +12,7 @@ You do not have to migrate. Old notes stay readable, old wikilinks keep working,
 | Agent instructions | `AGENTS.md` | `CLAUDE.md` for the default flow; `AGENTS.md` for safety rules and strict mode |
 | Working layer | `Knowledge/` Concepts | `Wiki/sources`, `Wiki/entities`, `Wiki/concepts`, `Wiki/synthesis` |
 | Navigation | MOCs | Recall search first; `index.md` and MOCs still work for browsing |
-| History | Git only | `log.md` plus Git |
+| History | Git only | The log plus Git |
 | Validator | One mode with every check | `--mode daily` (default) and `--mode strict` |
 | `Sources/` | Full Source schema required | Raw evidence; any Markdown file passes daily mode |
 
@@ -58,7 +58,7 @@ The `LORELOOM_VALIDATION_MODE` environment variable overrides `pyproject.toml`, 
 
 ## Step 2: start using the new flow
 
-Create `index.md`, `log.md`, and the five `Wiki/` sections if your vault does not have them. Copy them from the template repository. Then ask your agent to ingest one source. New work goes to `Wiki/`; nothing forces you to touch old notes.
+Create the five `Wiki/` sections if your vault does not have them. Copy them from the template repository. `loreloom index build` makes `index.md`, and the first `loreloom log append` makes the log. Then ask your agent to ingest one source. New work goes to `Wiki/`; nothing forces you to touch old notes.
 
 ## Step 3: copy Knowledge notes when you want to
 
@@ -97,8 +97,8 @@ A migrated draft is not auto-accepted. It stays `draft` until the owner reviews 
 
 ### After the copy
 
-1. Add each new page to `index.md` under `## Concepts`. Ask the agent to do it, or write the lines yourself.
-2. Add one `migrate` entry to `log.md` that lists the copied notes.
+1. Give each new page a `summary`, and run `loreloom index build`.
+2. Add one `migrate` entry with `loreloom log append` that lists the copied notes.
 3. Run `uv run --locked python scripts/validate_vault.py --mode daily`.
 4. Decide what to do with each old note. Until you retire it, the vault holds two notes with the same file name, so a wikilink that uses only the note name becomes ambiguous and the validator reports it. Links that use the full path, such as `Knowledge/My note`, keep pointing at the old note.
 5. To retire an old note, update the links that point to it, then delete it in Obsidian or move it to `Archive/` with archival metadata. An agent needs your exact approval for either action.

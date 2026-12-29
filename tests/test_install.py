@@ -72,7 +72,8 @@ def real_targets() -> dict[str, tuple[int, int] | None]:
     """Look at what the installer would make in the home folder of the real user."""
     home = Path.home()
     config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "loreloom"
-    paths = [home / agent / "skills" / skill for agent in AGENTS for skill in SKILLS]
+    paths = [home / agent / "skills" / skill
+             for agent in (*AGENTS, ".gemini/config") for skill in SKILLS]
     paths += [home / ".local/bin/loreloom", config, config / "installed.json"]
     result: dict[str, tuple[int, int] | None] = {}
     for path in paths:
@@ -506,6 +507,15 @@ class SeveralVaultTests(InstallCase):
         (self.shop / ".venv").unlink()
         self.assertEqual(self.hook(self.shop), "")
 
+    def test_of_two_frameworks_with_one_version_the_newer_one_runs(self) -> None:
+        """Phase 2 came without a new version. An older vault can come first by its name."""
+        for vault in (self.vault, self.shop):
+            write(vault, "pyproject.toml", '[project]\nversion = "0.1.0"\n[tool.loreloom]\n')
+        first, second = sorted((self.vault, self.shop))
+        (first / "scripts/wiki_files.py").unlink()
+        self.assertEqual(install_agents._in_order(
+            [mock.Mock(path=first), mock.Mock(path=second)]), [second, first])
+
     def test_a_missing_vault_comes_last_also_without_a_version(self) -> None:
         for vault in (self.vault, self.shop):
             write(vault, "pyproject.toml", "[tool.loreloom]\n")
@@ -627,6 +637,139 @@ class SeveralVaultTests(InstallCase):
         self.assertEqual(json.loads(self.files[0].read_text(encoding="utf-8")), {
             "theme": "dark", "hooks": {"SessionStart": [{"hooks": [HookTests.OTHER]}]}})
         self.assertFalse(self.config.exists())
+
+
+@unittest.skipIf(WINDOWS, "runs the shell launcher")
+class AntigravityTests(InstallCase):
+    """Antigravity has its own folder, its own form of hooks, and other groups in the file."""
+
+    GROUPS = {
+        "status": {"PreInvocation": [{"type": "command", "command": "sh /opt/status.sh"}]},
+        "gate": {"enabled": False, "PreToolUse": [
+            {"matcher": "*", "hooks": [{"type": "command", "command": "sh /opt/gate.sh"}]}]},
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.folder = self.home / ".gemini" / "config"
+        self.hooks = self.folder / "hooks.json"
+        self.name_agents(self.vault, "claude-code", "codex", "antigravity")
+
+    def name_agents(self, vault: Path, *agents: str) -> None:
+        write(vault, "pyproject.toml", vault_config(HANDOFF_CONFIG).replace(
+            "[tool.loreloom]\n", f"[tool.loreloom]\nagents = {json.dumps(agents)}\n", 1))
+
+    def connect(self) -> bytes:
+        """Write the present settings of the owner in an unusual form."""
+        write(self.folder, "skills/mine/SKILL.md", "mine\n")
+        write(self.folder, "hooks.json", json.dumps(self.GROUPS, indent=3) + "\n\n")
+        return self.hooks.read_bytes()
+
+    def group(self) -> dict[str, object] | None:
+        return json.loads(self.hooks.read_text(encoding="utf-8")).get("loreloom")
+
+    def test_the_skills_and_one_group_are_added(self) -> None:
+        before = self.connect()
+        self.install()
+        document = json.loads(self.hooks.read_text(encoding="utf-8"))
+        command = f"{self.launcher} session-hook --agent antigravity 2>/dev/null || :"
+        self.assertEqual(document.pop("loreloom"), {"SessionStart": [
+            {"type": "command", "command": command, "timeout": 10}]})
+        self.assertEqual(document, self.GROUPS)
+        for skill in SKILLS:
+            self.assertTrue((self.folder / "skills" / skill / "SKILL.md").is_file())
+        self.assertEqual((self.folder / "skills/mine/SKILL.md").read_text(), "mine\n")
+        same = snapshot(self.home)
+        self.assertIn("Nothing to change", self.install())
+        self.assertEqual(snapshot(self.home), same)
+        self.install("--uninstall")
+        self.assertEqual(self.hooks.read_bytes(), before)
+        self.assertEqual([path.name for path in (self.folder / "skills").iterdir()], ["mine"])
+
+    def test_a_group_of_the_owner_with_our_name_stays(self) -> None:
+        self.connect()
+        mine = {"loreloom": {"Stop": [{"command": "sh /opt/stop.sh"}],
+                             "SessionStart": [{"command": "sh /opt/start.sh"}]}}
+        write(self.folder, "hooks.json", json.dumps(self.GROUPS | mine))
+        self.install()
+        self.assertEqual(len(self.group()["SessionStart"]), 2)
+        document = json.loads(self.hooks.read_text(encoding="utf-8"))
+        write(self.folder, "hooks.json", json.dumps(document | {"later": {}}))
+        self.install("--uninstall")
+        self.assertEqual(json.loads(self.hooks.read_text(encoding="utf-8")),
+                         self.GROUPS | mine | {"later": {}})
+
+    def test_a_hook_that_the_owner_changed_stays(self) -> None:
+        self.connect()
+        self.install()
+        document = json.loads(self.hooks.read_text(encoding="utf-8"))
+        document["loreloom"]["SessionStart"][0]["timeout"] = 5
+        write(self.folder, "hooks.json", json.dumps(document))
+        self.assertIn("a hook that you added or changed", self.install("--uninstall", code=1))
+        self.assertEqual(json.loads(self.hooks.read_text(encoding="utf-8")), document)
+        self.assertFalse(self.record.exists())
+
+    def test_a_file_that_cannot_be_merged_stays(self) -> None:
+        for text in ("{", "[]", '{"loreloom": []}', '{"loreloom": {"SessionStart": {}}}'):
+            with self.subTest(text=text):
+                write(self.folder, "hooks.json", text)
+                self.assertIn(self.hooks.as_posix(), self.install(code=1))
+                self.assertEqual(self.hooks.read_text(encoding="utf-8"), text)
+                self.assertTrue((self.home / ".claude/settings.json").is_file())
+                self.install("--uninstall")
+
+    def test_a_missing_folder_is_reported_and_the_others_are_connected(self) -> None:
+        shown = self.install()
+        self.assertIn("Antigravity", shown)
+        self.assertIn(self.folder.as_posix(), shown)
+        self.assertFalse((self.home / ".gemini").exists())
+        self.assertTrue((self.home / ".codex/hooks.json").is_file())
+        self.folder.mkdir(parents=True)
+        self.assertNotIn("is not connected", self.install())
+        self.assertIsNotNone(self.group())
+        self.install("--uninstall")
+        self.assertEqual(list(self.folder.rglob("*.json")), [])
+
+    def test_it_stays_connected_while_one_vault_names_it(self) -> None:
+        before = self.connect()
+        other = make_tool_vault(self.root / "other")
+        self.install(vault=other, cwd=other)
+        self.assertIsNone(self.group())  # The default is Claude Code and Codex.
+        self.install(cwd=self.vault)
+        self.assertIsNotNone(self.group())
+        self.name_agents(other, "antigravity")
+        self.install("--uninstall", cwd=self.vault)
+        self.assertIsNotNone(self.group())
+        self.assertFalse((self.home / ".claude/settings.json").exists())
+        self.name_agents(other, "codex")
+        self.install(vault=other, cwd=other)
+        self.assertEqual(self.hooks.read_bytes(), before)
+        self.install("--uninstall", vault=other, cwd=other)
+        self.assertFalse(self.config.exists())
+
+    def test_the_hook_answers_in_the_form_of_antigravity(self) -> None:
+        self.connect()
+        self.install()
+        app = make_repository(self.root / "notes")
+        (hook,) = self.group()["SessionStart"]  # type: ignore[index]
+
+        def run(payload: object) -> str:
+            result = subprocess.run(
+                ["sh", "-c", hook["command"]], input=json.dumps(payload), cwd=self.folder,
+                env=self.environment(), capture_output=True, encoding="utf-8", check=True)
+            self.assertEqual(result.stderr, "")
+            return result.stdout
+
+        payload = {"cwd": str(app), "workspacePaths": [str(app)], "hookEventName": "SessionStart",
+                   "conversationId": "x", "modelName": "auto"}
+        self.assertEqual(run(payload), "")
+        write(self.vault, "Handoffs/projects/notes/1.md", handoff("Water them", owner="notes"))
+        answer = json.loads(run(payload))
+        text = answer["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertEqual(answer, {"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
+        self.assertIn("Water them", text)
+        del payload["cwd"]
+        self.assertIn("Water them", run(payload))
 
 
 class CopyTests(InstallCase):

@@ -9,14 +9,14 @@ The default flow has three core actions and two helpers. [`CLAUDE.md`](../CLAUDE
 | Skill | Reads | Writes | Owner checkpoint |
 |---|---|---|---|
 | `$recall` | Search results or a brief, then the matching records | Nothing | None |
-| `$ingest` | One source, and the related Wiki pages from a recall search | Wiki pages, `index.md`, `log.md`; a new raw file in `Sources/` when the source is a URL or pasted text | Only pages that fail the auto-accept rule |
+| `$ingest` | One source, and the related Wiki pages from a recall search | Wiki pages, the built `index.md`, a log entry; a new raw file in `Sources/` when the source is a URL or pasted text | Only pages that fail the auto-accept rule |
 | `$query` | The Wiki pages from a recall search, cited Sources | Nothing | Whether to file the answer |
-| `$file-answer` | The answer in the conversation | One page in `Wiki/synthesis/`, links, `index.md`, `log.md` | Only when the page fails the auto-accept rule |
-| `$lint` | Every Wiki page, `index.md`, `log.md` | Nothing in the report pass | Before any repair |
+| `$file-answer` | The answer in the conversation | One page in `Wiki/synthesis/`, links, the built `index.md`, a log entry | Only when the page fails the auto-accept rule |
+| `$lint` | The Wiki pages, the lint report, and the open items of the log | Nothing in the report pass | Before any repair |
 
-Auto-accept rule: a page gets `status: reviewed` directly when `confidence` is `high`, the body has no numeric claim, and the page records no contradiction. Otherwise the page stays `status: draft`, or goes to `Wiki/_review/`, and the agent adds a `Needs review:` line to `log.md`. The agent runs `scripts/ingest_gate.py` to apply the rule the same way each time.
+Auto-accept rule: a page gets `status: reviewed` directly when `confidence` is `high`, the body has no numeric claim, and the page records no contradiction. Otherwise the page stays `status: draft`, or goes to `Wiki/_review/`, and the agent adds a `Needs review:` line to the log. The agent runs `scripts/ingest_gate.py` to apply the rule the same way each time.
 
-An ingest handles one source. A small batch of related sources is allowed when the owner asks; each source gets its own `log.md` entry and the agent reports one change summary.
+An ingest handles one source. A small batch of related sources is allowed when the owner asks; each source gets its own log entry and the agent reports one change summary.
 
 Wiki prose follows the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). `npx -y sdd-mcp-server@latest setup-global` installs it at `~/.claude/skills/output-clarity-ladder/SKILL.md`.
 

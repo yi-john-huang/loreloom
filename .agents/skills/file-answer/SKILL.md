@@ -17,7 +17,7 @@ Turn the answer that the owner wants to keep into one synthesis page.
    uv run --locked python scripts/loreloom.py recall search "<key terms>" --type wiki
    ```
 
-   Update that page when one exists and it does not have `status: evergreen` or `reviewed_by: owner`. Otherwise create a new page.
+   Update that page when one exists and it does not have `status: evergreen` or a person in `reviewed_by` (`owner`, or a reviewer of a work vault). For such a page, write the proposed change to `Wiki/_review/` instead. Create a new page only when no page exists.
 4. Write `Wiki/synthesis/<Title>.md`. Use a short title that names the question or topic. Use this shape:
 
    ```markdown
@@ -56,8 +56,8 @@ Turn the answer that the owner wants to keep into one synthesis page.
 
    - `accept`: set `status: reviewed` and `reviewed_by: agent`.
    - `review`: keep `status: draft` and add a `Needs review:` line to the `log.md` entry.
-   - Never set `status: evergreen` or `reviewed_by: owner`.
-6. Link the new page. Add one line under a `## Related` section on up to three of the most related Wiki pages. Skip a page that has `status: evergreen` or `reviewed_by: owner`, and report the skipped link to the owner.
+   - Never set `status: evergreen`, and never write the name of a person in `reviewed_by`.
+6. Link the new page. Add one line under a `## Related` section on up to three of the most related Wiki pages. Skip a page that only a person changes, and report the skipped link to the owner.
 7. Add one line for the page under `## Synthesis` in `index.md`.
 8. Append one entry to the end of `log.md`:
 

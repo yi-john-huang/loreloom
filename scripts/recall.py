@@ -22,7 +22,7 @@ import time
 import unicodedata
 import zlib
 from collections import Counter
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple
@@ -32,6 +32,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import vaultlib  # noqa: E402  (it reports a missing PyYAML)
+import registry  # noqa: E402
 import yaml  # noqa: E402
 from vaultlib import one_line  # noqa: E402
 
@@ -48,7 +49,9 @@ TEXT_FIELDS = ("path", "title", "summary", "type", "status", "confidence", "upda
 JSON_FIELDS = (
     "path", "title", "summary", "type", "kind", "status", "confidence", "updated",
 )
-FILTER_NAMES = ("type", "kind", "status", "project", "bot", "since")
+FILTER_NAMES = (
+    "type", "kind", "status", "project", "bot", "since", "product", "component", "stage",
+)
 DEFAULT_LIMIT = 10
 
 BRIEF_TOKENS = 1500
@@ -113,6 +116,10 @@ class Record:
     agent: str | None = None
     project: str | None = None
     bot: str | None = None
+    repository: str | None = None
+    product: str | None = None
+    component: str | None = None
+    stage: str | None = None
     tags: tuple[str, ...] = ()
     projects: tuple[str, ...] = ()
     counts: dict[str, int] = field(default_factory=dict, repr=False)
@@ -188,7 +195,7 @@ def build_record(path: str, metadata: dict[str, Any], body: str) -> Record:
         name: _text(metadata.get(name))
         for name in (
             "type", "kind", "title", "summary", "status", "confidence",
-            "agent", "project", "bot",
+            "agent", "project", "bot", "repository", "product", "component", "stage",
         )
     }
     title = single.pop("title") or Path(path).stem
@@ -257,6 +264,14 @@ def _record_from_cache(path: str, values: list[Any]) -> Record:
     return Record(**data)
 
 
+def _is_own_cache(vault: Path) -> bool:
+    """Say if the cache is in this vault. A linked folder can belong to another vault."""
+    try:
+        return (vault / CACHE_PATH).resolve().is_relative_to(vault.resolve())
+    except (OSError, RuntimeError):  # A link that never ends.
+        return False
+
+
 def _read_cache(vault: Path) -> dict[str, Any]:
     """Return {path: [mtime_ns, size, record values]}, or {} when unusable."""
     try:
@@ -297,26 +312,37 @@ def _write_cache(vault: Path, entries: dict[str, Any]) -> None:
         raise
 
 
-def _note_paths(vault: Path) -> Iterable[Path]:
-    for folder in SEARCH_FOLDERS:
-        for path in sorted((vault / folder).rglob("*.md")):
+def _note_paths(places: list[tuple[Path, str]]) -> Iterable[tuple[Path, Path]]:
+    """Return each note with the folder that its record path starts from."""
+    for base, folder in places:
+        for path in sorted((base / folder).rglob("*.md")):
             if path.name.casefold() != "readme.md" and path.is_file():
-                yield path
+                yield base, path
 
 
 def _path_problem(
-    path: Path, relative: str, roots: list[Path], inside: dict[Path, bool]
+    path: Path, relative: str, roots: list[Path], inside: dict[Path, str | None]
 ) -> str | None:
     """Say why a note must not be read, or return None.
 
     A link may point to another note that recall searches, but nowhere else. The
     text of a file outside the vault, or of a page that waits for review, must
-    not reach an agent. `inside` remembers the answer for each folder.
+    not reach an agent. The same is true for another repository in a folder, such as a
+    submodule: it can be another vault. `inside` remembers the answer for each folder.
     """
 
-    def searchable(place: Path) -> bool:
+    def problem(place: Path) -> str | None:
         real = place.resolve()
-        return any(real.is_relative_to(root) for root in roots)
+        root = next((root for root in roots if real.is_relative_to(root)), None)
+        if root is None:
+            return "a symbolic link leaves the folders that recall searches"
+        # `Handoffs` is a checkout itself, so the search for another one ends below it.
+        top = root.parent if root.parent.name == vaultlib.HANDOFFS_FOLDER else root.parent.parent
+        last = len(top.parts)
+        for folder in (real, *real.parents):
+            if len(folder.parts) > last and os.path.lexists(folder / ".git"):
+                return "it is in another Git repository"
+        return None
 
     try:
         relative.encode("utf-8")
@@ -324,24 +350,30 @@ def _path_problem(
         return "file name is not valid UTF-8"
     folder = path.parent
     if folder not in inside:
-        inside[folder] = searchable(folder)
-    if not inside[folder] or (path.is_symlink() and not searchable(path)):
-        return "a symbolic link leaves the folders that recall searches"
-    return None
+        inside[folder] = problem(folder)
+    return inside[folder] or (problem(path) if path.is_symlink() else None)
 
 
-def load_records(vault: Path) -> tuple[list[Record], list[Problem]]:
-    """Return (records, problems). A note that cannot be parsed is a problem."""
+def load_records(
+    vault: Path, home: Path | None = None
+) -> tuple[list[Record], list[Problem]]:
+    """Return (records, problems). A note that cannot be parsed is a problem.
+
+    `home` is the worktree that holds `Handoffs/`, when it is not the vault itself.
+    """
     records: list[Record] = []
     problems: list[Problem] = []
-    cached = _read_cache(vault)
+    has_cache = _is_own_cache(vault)
+    cached = _read_cache(vault) if has_cache else {}
     entries: dict[str, Any] = {}
     newest_cacheable = time.time_ns() - CACHE_SETTLE_NS
-    real_vault = vault.resolve()
-    roots = [real_vault / folder for folder in SEARCH_FOLDERS]
-    inside: dict[Path, bool] = {}
-    for path in _note_paths(vault):
-        relative = vaultlib.to_posix(path.relative_to(vault))
+    handoffs = home or vault
+    places = [(vault if folder.startswith("Wiki/") else handoffs, folder)
+              for folder in SEARCH_FOLDERS]
+    roots = [base.resolve() / folder for base, folder in places]
+    inside: dict[Path, str | None] = {}
+    for base, path in _note_paths(places):
+        relative = vaultlib.to_posix(path.relative_to(base))
         reason = _path_problem(path, relative, roots, inside)
         if reason:
             problems.append(Problem(relative, reason))
@@ -369,7 +401,9 @@ def load_records(vault: Path) -> tuple[list[Record], list[Problem]]:
         if state.st_mtime_ns < newest_cacheable:
             values = [getattr(record, name) for name in _RECORD_FIELDS]
             entries[relative] = [state.st_mtime_ns, state.st_size, values]
-    if entries != cached:
+    if not has_cache:
+        problems.append(Problem("", "note: recall cache not used: it is outside this vault"))
+    elif entries != cached:
         try:
             _write_cache(vault, entries)
         except OSError as error:
@@ -506,27 +540,46 @@ def matches(record: Record, filters: dict[str, str | None]) -> bool:
         return False
     if filters["since"] and (record.updated or "")[:10] < filters["since"]:
         return False
-    return True
+    return all(
+        not filters[name] or (getattr(record, name) or "").casefold() == filters[name].casefold()
+        for name in ("product", "component", "stage"))
 
 
-def open_records(vault: Path) -> tuple[list[Record], list[Problem]]:
+def with_component(record: Record, config: registry.VaultConfig) -> Record:
+    """Give an old handoff the product of its repository. The file does not change."""
+    if not record.is_handoff or record.product or not record.repository:
+        return record
+    found = registry.component_of(config, record.repository)
+    return replace(record, product=found.product, component=found.name) if found else record
+
+
+def open_records(chosen: registry.Selection) -> tuple[list[Record], list[Problem]]:
     """Load the records for a command and report every problem once on stderr."""
+    vault = chosen.checkout
     if not (vault / "Wiki").is_dir():
         raise vaultlib.ToolError(f"no Wiki folder in {vaultlib.to_posix(vault)}")
-    if not (vault / "Handoffs").is_dir():
+    if not (chosen.home / vaultlib.HANDOFFS_FOLDER).is_dir():
         print(
             "note: no Handoffs checkout in this vault; searching Wiki pages only",
             file=sys.stderr,
         )
-    records, problems = load_records(vault)
+    records, problems = load_records(vault, chosen.home)
+    config = registry.vault_config(vault)
+    if config.components:
+        records = [with_component(record, config) for record in records]
     for problem in problems:
         print(problem, file=sys.stderr)
     return records, problems
 
 
 def run_search(options: argparse.Namespace) -> int:
-    records, _problems = open_records(vaultlib.resolve_vault().path)
+    chosen = registry.select(Path.cwd(), options.vault)
+    records, _problems = open_records(chosen)
     filters = {name: getattr(options, name) for name in FILTER_NAMES}
+    unknown = registry.unknown_place(
+        registry.vault_config(chosen.checkout), options.product, options.component)
+    if unknown:
+        print(f"note: {unknown}", file=sys.stderr)
     results = spread_series(
         [
             (score, record)
@@ -583,9 +636,13 @@ def bot_states(settings: vaultlib.HandoffSettings, now: datetime) -> list[BotSta
     It reads the checkout on this computer and makes no network call.
     """
     states = []
+    checkout = settings.vault.resolve() / vaultlib.HANDOFFS_FOLDER
     for bot in settings.bots if settings.enabled else ():
         moments = []
-        for path in (settings.vault / "Handoffs" / "bots" / bot.name).glob("*.md"):
+        for path in (checkout / "bots" / bot.name).glob("*.md"):
+            # A link can lead to the handoffs of another vault.
+            if checkout.is_symlink() or not vaultlib.handoff_name(checkout, path):
+                continue
             metadata = vaultlib.load_frontmatter(path)[0] or {}
             created = _moment(metadata.get("created"))
             if metadata.get("type") == "handoff" and metadata.get("kind") == "run" and created:
@@ -670,12 +727,12 @@ def run_brief(options: argparse.Namespace) -> int:
                 f"{vaultlib.to_posix(here)} is not inside a Git repository; "
                 "use --project, --bot, or --owner"
             )
-    vault = vaultlib.resolve_vault().path
+    chosen = registry.select(Path.cwd(), options.vault)
     footer = ""
     if options.owner:
-        states = bot_states(vaultlib.handoff_settings(vault), _now())
+        states = bot_states(chosen.settings(), _now())
         footer = "Bots:\n" + "".join(f"- {state}\n" for state in states) if states else ""
-    records, problems = open_records(vault)
+    records, problems = open_records(chosen)
     if options.owner:
         subject = "all projects"
         folder = "handoffs/"
@@ -717,12 +774,11 @@ def run_brief(options: argparse.Namespace) -> int:
     return vaultlib.EXIT_OK
 
 
-def load_questions(path: Path) -> list[tuple[str, list[str]]]:
+def load_questions(name: str, content: bytes) -> list[tuple[str, list[str]]]:
     """Read a benchmark file: a YAML list of {question, expected: [paths]}."""
-    name = vaultlib.to_posix(path)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError) as error:
+        data = yaml.safe_load(content.decode("utf-8"))
+    except UnicodeError as error:
         raise vaultlib.ToolError(
             f"cannot read {name}: {error.__class__.__name__}"
         ) from None
@@ -754,8 +810,11 @@ def load_questions(path: Path) -> list[tuple[str, list[str]]]:
 
 def run_bench(options: argparse.Namespace) -> int:
     """Print hits per question. A question is a hit when any expected path is."""
-    questions = load_questions(options.file)
-    records, _problems = open_records(vaultlib.resolve_vault().path)
+    chosen = registry.select(Path.cwd(), options.vault)
+    questions = load_questions(
+        vaultlib.to_posix(options.file),
+        registry.read_path(chosen, options.file, "the benchmark file"))
+    records, _problems = open_records(chosen)
     known = {record.path for record in records}
     hits = {5: 0, 1: 0}
     for question, expected in questions:
@@ -839,6 +898,9 @@ def add_commands(commands: Any) -> None:
     )
     search.add_argument("--bot", type=_name, help="run handoffs of one bot")
     search.add_argument("--since", type=_iso_date, metavar="YYYY-MM-DD")
+    search.add_argument("--product", type=_name, help="pages and handoffs of one product")
+    search.add_argument("--component", type=_name, help="pages and handoffs of one component")
+    search.add_argument("--stage", choices=registry.STAGES, help="Wiki pages of one stage")
     search.add_argument("--json", action="store_true", help="print one JSON document")
     search.set_defaults(run=run_search)
 

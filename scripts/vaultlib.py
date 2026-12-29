@@ -8,6 +8,7 @@ tokens, and rendering paths. It uses only the standard library and PyYAML.
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib
 import json
 import math
@@ -15,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import unicodedata
@@ -251,30 +253,26 @@ def load_config(vault: Path) -> dict[str, Any]:
     return table if isinstance(table, dict) else {}
 
 
+_LORELOOM_TABLE_RE = re.compile(r"^[ \t]*\[[ \t]*tool[ \t]*\.[ \t]*loreloom[ \t]*[\].]", re.MULTILINE)
+
+
 def _has_loreloom_table(path: Path) -> bool:
+    """Say if a folder is a vault. A typing error in its settings does not change that."""
     try:
-        project = tomllib.loads((path / "pyproject.toml").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        text = (path / "pyproject.toml").read_bytes().decode("utf-8", "replace")
+    except OSError:
         return False
+    try:
+        project = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return _LORELOOM_TABLE_RE.search(text) is not None
     tool = project.get("tool")
     return isinstance(tool, dict) and isinstance(tool.get("loreloom"), dict)
 
 
-def _recorded_vault(config_dir: Path) -> Path | None:
-    try:
-        data = tomllib.loads((config_dir / CONFIG_FILE).read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-        return None
-    raw = data.get("vault")
-    return Path(raw) if isinstance(raw, str) and raw else None
-
-
-def _enclosing_vault(start: Path) -> Path | None:
-    current = start.resolve()
-    for candidate in (current, *current.parents):
-        if _has_loreloom_table(candidate):
-            return candidate
-    return None
+def _registry() -> Any:
+    """Return the module that knows the vaults. It imports this one, so it comes late."""
+    return importlib.import_module(f"{__package__}.registry" if __package__ else "registry")
 
 
 def resolve_vault(
@@ -282,35 +280,10 @@ def resolve_vault(
     cwd: Path | None = None,
     config_dir: Path | None = None,
 ) -> VaultLocation:
-    """Find the vault: environment variable, install record, then current repository."""
-    environment = os.environ if env is None else env
-    here = Path.cwd() if cwd is None else cwd
-
-    raw = environment.get(VAULT_ENV)
-    if raw:
-        candidate = Path(raw)
-        if not _has_loreloom_table(candidate):
-            raise ToolError(
-                f"{VAULT_ENV} points to {to_posix(candidate)}, which is not a vault "
-                "(no pyproject.toml with a [tool.loreloom] table)."
-            )
-        return VaultLocation(candidate.resolve(), VAULT_ENV)
-
-    directory = config_dir if config_dir is not None else user_config_dir(environment)
-    recorded = _recorded_vault(directory)
-    if recorded is not None and _has_loreloom_table(recorded):
-        return VaultLocation(recorded.resolve(), "install record")
-
-    enclosing = _enclosing_vault(here)
-    if enclosing is not None:
-        return VaultLocation(enclosing, "current repository")
-
-    raise ToolError(
-        "No vault found. Use one of these:\n"
-        f"  1. set {VAULT_ENV} to the vault folder;\n"
-        f"  2. run the installer, which records the vault in {to_posix(directory / CONFIG_FILE)};\n"
-        "  3. run the command inside the vault repository."
-    )
+    """Find the vault of a folder. This is a short call to `registry.select`."""
+    found = _registry().select(
+        Path.cwd() if cwd is None else cwd, environment=env, config_dir=config_dir)
+    return VaultLocation(found.checkout, found.reason)
 
 
 MAX_INTERVAL_HOURS = 24 * 366
@@ -385,8 +358,12 @@ def handoff_settings(vault: Path) -> HandoffSettings:
     if not isinstance(values["private_remote"], str):
         raise wrong("private_remote", 'text such as "owner/repository"')
     repositories = table.get("repositories", [])
-    if not isinstance(repositories, list) or not all(map(is_name, repositories)):
+    if not isinstance(repositories, list) or not all(
+            is_name(name) or isinstance(name, str) and "/" in name for name in repositories):
         raise wrong("repositories", "a list of repository names without an owner")
+    for name in repositories:
+        if "/" in name:
+            _registry().setting_identity(name, "tool.loreloom.handoffs.repositories")
     values["repositories"] = tuple(repositories)
 
     bots = table.get("bots", {})
@@ -407,10 +384,27 @@ def handoff_settings(vault: Path) -> HandoffSettings:
     return HandoffSettings(vault, bots=tuple(entries), **values)
 
 
+_git_end: float | None = None  # The moment when every Git command must have ended.
+
+
+@contextlib.contextmanager
+def git_limit(seconds: float) -> Iterator[None]:
+    """Give all Git commands of the block one common time limit."""
+    global _git_end
+    _git_end = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _git_end = None
+
+
 def run_git(
     folder: Path, *arguments: str, seconds: float | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run git in a folder. It never asks a question, and it never raises."""
+    if _git_end is not None:
+        left = max(_git_end - time.monotonic(), 0.001)
+        seconds = left if seconds is None else min(seconds, left)
     environment = {
         name: value for name, value in os.environ.items()
         if name not in _GIT_LOCATION_VARIABLES
@@ -449,15 +443,11 @@ def origin_name(origin: str) -> str:
 
 
 def repository_name(folder: Path) -> str | None:
-    """Name the Git repository of a folder: from origin, else the top folder.
+    """Name the Git repository of a folder: from origin, else the main folder.
 
     Return None outside a repository. A credential in the address is never returned.
     """
-    top = run_git(folder, "rev-parse", "--show-toplevel").stdout.strip()
-    if not top:
-        return None
-    origin = run_git(folder, "remote", "get-url", "origin").stdout.strip()
-    return origin_name(origin) or Path(top).name
+    return _registry().short_name(folder)
 
 
 def _refuse_writer(settings: HandoffSettings, reason: str) -> ToolError:
@@ -514,9 +504,131 @@ def git_message(result: subprocess.CompletedProcess[str]) -> str:
     return one_line(re.sub(r"(://[^\s'\"?#]*)[?#][^\s'\"]*", r"\1", text))
 
 
+def git_failed(result: subprocess.CompletedProcess[str]) -> ToolError:
+    """Return the error for a repository that Git cannot read now."""
+    return ToolError(f"Git cannot say which repository a folder belongs to: {git_message(result)}")
+
+
 def _common_git_folder(folder: Path) -> Path | None:
-    shown = run_git(folder, "rev-parse", "--git-common-dir").stdout.strip()
-    return (folder / shown).resolve() if shown else None
+    """Return the Git folder that every worktree shares, or None outside a repository.
+
+    A failure of Git is an error. It must not look like a folder without a repository.
+    """
+    found = run_git(folder, "rev-parse", "--git-common-dir")
+    if found.returncode:
+        if "not a git repository (or any" in found.stderr or not folder.is_dir():
+            return None
+        raise git_failed(found)
+    return (folder / found.stdout.removesuffix("\n")).resolve()
+
+
+def _swap(one: Path, other: Path) -> bool:
+    """Exchange two files in one step. Return False when this system cannot."""
+    if sys.platform != "linux":
+        return False
+    try:
+        import ctypes
+
+        call = ctypes.CDLL(None, use_errno=True).renameat2
+    except (ImportError, OSError, AttributeError):
+        return False
+    call.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    here, exchange = -100, 2  # AT_FDCWD and RENAME_EXCHANGE
+    if call(here, os.fsencode(one), here, os.fsencode(other), exchange) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM):
+        return False
+    raise OSError(code, os.strerror(code), str(other))
+
+
+class FileChanged(Exception):
+    """Another program saved the file at the same time. Its version is in place."""
+
+
+def _give(new: Path, path: Path) -> None:
+    """Move a file to a name that is free. Never replace another file."""
+    try:
+        os.link(new, path)
+    except FileExistsError:
+        raise FileChanged from None
+    except OSError:  # A file system without hard links.
+        if os.path.lexists(path):
+            raise FileChanged from None
+        os.replace(new, path)
+    else:
+        os.unlink(new)
+
+
+def _put_back(spare: Path, path: Path, new: bytes) -> None:
+    """Give a file the version again that another program saved. The newest one stays."""
+    try:
+        _swap(spare, path)
+        if spare.read_bytes() != new:  # Somebody saved a newer one meanwhile.
+            _swap(spare, path)
+    except FileNotFoundError:
+        _give(spare, path)
+
+
+def exchange_file(path: Path, expected: bytes | None, new: bytes | None, mode: int = 0) -> None:
+    """Change a file from `expected` to `new`, or raise FileChanged. None means no file.
+
+    Another program knows no lock of this tool, so a check before the change is not
+    enough. This function also looks at the version that it took away. When that is not
+    the expected one, it comes back.
+    """
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".loreloom-")
+    spare = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(new or b"")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if new is not None:
+            os.chmod(spare, mode)
+        if expected is None:
+            if new is not None:
+                _give(spare, path)
+            return
+        try:
+            if path.read_bytes() != expected:
+                raise FileChanged
+            if new is None:
+                os.replace(path, spare)
+                if spare.read_bytes() != expected:
+                    _give(spare, path)
+                    raise FileChanged
+            elif _swap(spare, path):
+                if spare.read_bytes() != expected:
+                    _put_back(spare, path, new)
+                    raise FileChanged
+            else:
+                _replace_checked(spare, path, expected)
+        except FileNotFoundError:
+            raise FileChanged from None
+    finally:
+        # A version that nobody expected is never thrown away.
+        with contextlib.suppress(OSError):
+            if spare.read_bytes() in (new or b"", expected):
+                spare.unlink()
+
+
+def _replace_checked(new: Path, path: Path, expected: bytes) -> None:
+    """Replace a file on a system without an exchange. A link keeps the old version."""
+    kept = new.with_name(f"{new.name}.old")
+    try:
+        os.link(path, kept)
+    except OSError:  # A file system without hard links.
+        os.replace(new, path)
+        return
+    try:
+        os.replace(new, path)
+        if kept.read_bytes() != expected:
+            os.replace(kept, path)
+            raise FileChanged
+    finally:
+        kept.unlink(missing_ok=True)
 
 
 def git_path(folder: Path, name: str) -> Path | None:
@@ -646,6 +758,49 @@ def commit_and_push(settings: HandoffSettings, paths: Iterable[Path], message: s
     return _publish().publish_files(settings, paths, message)
 
 
+def _is_shipped_example(vault: Path, name: str, text: str) -> bool:
+    """Say if a tracked record is an example, a test fixture, or a template to fill."""
+    top = name.split("/")[0]
+    if top != "Templates":
+        return top in ("examples", "tests")
+    # A template has placeholders, so it is not valid. A record that is valid is real.
+    records = importlib.import_module(f"{__package__}.records" if __package__ else "records")
+    metadata = parse_frontmatter(text)[0] or {}
+    folder, owner = ("bots", "bot") if metadata.get("kind") == "run" else ("projects", "project")
+    return bool(records.problems(f"{folder}/{metadata.get(owner)}/1.md", text))
+
+
+def _tracked_records(vault: Path) -> list[str]:
+    """Return each tracked handoff or work item, by its content, that must not be here.
+
+    A clean file can hide a real record that Git holds, and the other way round. So this
+    looks at both versions.
+    """
+    found = {}
+    for source in (("--cached",), ()):
+        # Git finds the word quickly. A large vault has thousands of pages.
+        listed = run_git(vault, "grep", *source, "-z", "-l", "-a", "-E", "handoff|work-item",
+                         "--", ":(top,icase)*.md", f":(top,icase,exclude){HANDOFFS_FOLDER}")
+        if listed.returncode > 1:
+            return [f"cannot read the tracked files: {git_message(listed)}"]
+        for name in _names(listed):
+            if source:
+                shown = run_git(vault, "show", f":{name}")
+                if shown.returncode:
+                    return [f"cannot read the tracked files: {git_message(shown)}"]
+                text = shown.stdout
+            else:
+                try:
+                    text = (vault / name).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+            text = text.removeprefix("\ufeff")
+            kind = (parse_frontmatter(text)[0] or {}).get("type")
+            if kind in ("handoff", "work-item") and not _is_shipped_example(vault, name, text):
+                found[name] = f"this branch tracks {name}, which is a real {kind}"
+    return list(found.values())
+
+
 def handoff_guard(vault: Path) -> list[str]:
     """Return each way in which real handoffs could reach master or a public framework."""
     listed = run_git(vault, "ls-files", "-z", "--", f":(top,icase){HANDOFFS_FOLDER}")
@@ -654,7 +809,7 @@ def handoff_guard(vault: Path) -> list[str]:
     problems = [
         f"this branch tracks {name}; handoffs belong only on their own branch"
         for name in _names(listed)
-    ]
+    ] + _tracked_records(vault)
     try:
         settings = handoff_settings(vault)
     except ToolError as error:
@@ -664,4 +819,7 @@ def handoff_guard(vault: Path) -> list[str]:
         vault, "rev-parse", "--verify", "--quiet", branch
     ).returncode:
         problems.append(f'the branch "{settings.branch}" exists, but handoffs are off')
+    registry = _registry()
+    if settings.enabled and registry.identity(vault).text == registry.PUBLIC_FRAMEWORK:
+        problems.append("handoffs are on in the public framework; it ships them off")
     return problems

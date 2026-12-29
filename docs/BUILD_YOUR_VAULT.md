@@ -1,5 +1,7 @@
 # Build your personal vault
 
+This tutorial uses a personal vault. Strict mode works in a work vault too; [Set up a work vault](WORK_VAULT.md) shows its settings.
+
 This is the single copy-ready first-use runbook. Complete it to produce a private template copy, a passing doctor, one reviewed Source, one cited draft Concept, and one MOC link before adding sync, plugins, custom agents, signed approvals, or a large taxonomy. Stop whenever an **Expected** result is not observed; diagnose the mismatch before continuing.
 
 ## 1. Create a private template copy and run the doctor

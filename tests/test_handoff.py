@@ -189,7 +189,7 @@ class HandoffSchemaTests(unittest.TestCase):
         self.assertEqual(
             documented,
             set(VALID["session"]) | set(VALID["run"])
-            | {"picked_up_by", "allowed_patterns", "promoted"},
+            | {"picked_up_by", "allowed_patterns", "promoted", "product", "component", "person"},
         )
 
 
@@ -315,6 +315,48 @@ class WriteSessionTests(HandoffCase):
         text = next(iter(self.files().values())).decode()
         self.assertEqual(text.partition("---\n\n")[2],
                          f"# Fix the Parser: part 2\n\n{DRAFT}")
+
+    def test_the_product_and_the_component_of_the_folder_are_recorded(self) -> None:
+        settings = (self.vault / "pyproject.toml").read_text(encoding="utf-8")
+        write(self.vault, "pyproject.toml", settings + (
+            "[tool.loreloom.products.shop.components.app]\n"
+            'repository = "github.com/someone/demo-app"\nfolder = "src"\n'))
+        inside = self.written(self.write_session(cwd=self.app / "src"))
+        self.assertEqual((inside["product"], inside["component"]), ("shop", "app"))
+        self.assertEqual(inside["repository"], "Demo-App")
+        self.now += timedelta(hours=1)
+        outside = self.written(self.write_session(cwd=self.app))
+        self.assertNotIn("product", outside)
+        self.assertNotIn("component", outside)
+
+    def test_a_work_vault_records_the_full_name_of_the_repository(self) -> None:
+        settings = (self.vault / "pyproject.toml").read_text(encoding="utf-8")
+        write(self.vault, "pyproject.toml", settings.replace(
+            "[tool.loreloom]\n", '[tool.loreloom]\nkind = "work"\nreviewers = ["mei"]\n'
+        ).replace('["Demo-App", "notes"]', '["github.com/someone/demo-app"]'))
+        before = self.files(), self.folders()
+        refused = self.write_session()
+        self.assertEqual(refused.code, 2)
+        self.assertIn("loreloom vaults person", refused.err)
+        self.assertEqual((self.files(), self.folders()), before)
+        folder = self.root / "user"
+        self.enter(mock.patch.dict(os.environ, {"LORELOOM_CONFIG_DIR": str(folder)}))
+        write(folder, "config.toml", 'person = "Noor B"\n')
+        result = self.write_session()
+        self.assertEqual(self.written(result)["person"], "Noor B")
+        (folder / "config.toml").unlink()  # The other commands need no label.
+        metadata = self.written(result)
+        self.assertEqual((metadata["project"], metadata["repository"]),
+                         ("demo-app", "github.com/someone/demo-app"))
+        path = result.out.splitlines()[0]
+        self.assertTrue(self.run_tool("pickup", path, "--check").out.startswith("match"))
+        for words in (("pickup", path, "--by", "codex"), ("close", path)):
+            self.assertEqual(self.run_tool(*words).code, 0)
+        other = make_repository(self.root / "other", "https://github.com/else/demo-app")
+        write(other, "a.txt", "a")
+        self.commit(other)
+        self.assertIn("repository differs", self.run_tool(
+            "pickup", path, "--check", cwd=other).out)
 
     def test_a_dirty_tree_and_a_detached_head_are_recorded(self) -> None:
         write(self.app, "new.txt", "x")

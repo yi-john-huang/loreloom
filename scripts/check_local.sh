@@ -223,7 +223,7 @@ run_portability() {
     run_gate "portability py$py: doctor_vault" run_doctor "$py"
     run_gate "portability py$py: validate daily" uv run --locked --python "$py" python scripts/validate_vault.py --mode daily
     run_gate "portability py$py: validate strict" uv run --locked --python "$py" python scripts/validate_vault.py --mode strict
-    run_gate "portability py$py: portable tests" uv run --locked --python "$py" python -m unittest tests.test_contracts tests.test_doctor_vault tests.test_handoff tests.test_handoff_transport tests.test_install tests.test_jev_advisory tests.test_lightweight_flow tests.test_publish tests.test_random tests.test_recall tests.test_records tests.test_registry tests.test_results tests.test_sequences tests.test_session_hook tests.test_sync tests.test_validate_vault tests.test_vaultlib
+    run_gate "portability py$py: portable tests" uv run --locked --python "$py" python -m unittest tests.test_contracts tests.test_doctor_vault tests.test_handoff tests.test_handoff_transport tests.test_install tests.test_isolation tests.test_jev_advisory tests.test_lightweight_flow tests.test_publish tests.test_random tests.test_recall tests.test_records tests.test_registry tests.test_results tests.test_sequences tests.test_session_hook tests.test_sync tests.test_validate_vault tests.test_vaultlib tests.test_vaults
   done
   # Switching interpreters rebuilt .venv. Restore the .python-version environment.
   run_gate "restore default environment" uv sync --locked --dev --quiet

@@ -815,6 +815,7 @@ class StartRunTests(BotCase):
         git(self.vault, "worktree", "add", "--quiet", "-b", "bot-work", str(linked))
         write(linked, "pyproject.toml", (self.vault / "pyproject.toml").read_text())
         os.environ["LORELOOM_VAULT"] = str(linked)
+        self.vault = linked  # The bot runs in this checkout.
         self.handoffs = linked / "Handoffs"
         with self.cause("B8"):
             self.check_start("B8", ["r1"])

@@ -40,6 +40,8 @@ class RecallTestCase(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.vault = make_vault(Path(temporary.name).resolve() / "vault")
+        # A private copy of this repository is a vault itself, so no command runs in it.
+        self.enterContext(contextlib.chdir(self.vault.parent))
 
     def page(self, name: str, body: str = "Body text.\n", **options) -> str:
         section = options.get("section", "concepts")
@@ -60,7 +62,7 @@ class RecallTestCase(unittest.TestCase):
             capture_output=True,
             encoding="utf-8",
             env=environment,
-            cwd=cwd or self.vault,
+            cwd=cwd or (vault.parent if vault else self.vault),
         )
 
     def handoff_file(self, path: str, title: str, **options) -> str:
@@ -267,6 +269,73 @@ class LoadingTests(RecallTestCase):
         self.assertIn("Wiki/concepts/Bad.md", str(problems[0]))
 
 
+class ProductFilterTests(RecallTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        write(self.vault, "pyproject.toml", (
+            '[tool.loreloom]\nkind = "work"\nreviewers = ["mei"]\n'
+            "[tool.loreloom.products.shop.components.web]\n"
+            'repository = "git.example.com/shop/shop-web"\n'
+            "[tool.loreloom.products.shop.components.api]\n"
+            'repository = "git.example.com/shop/shop-api"\n'
+            "[tool.loreloom.products.brand]\n"))
+        self.web = self.page("Web", extra="product: shop\ncomponent: web\nstage: design\n")
+        self.api = self.page("Api", extra="product: Shop\ncomponent: api\nstage: build\n")
+        self.hub = self.page("Hub", extra="product: shop\n")
+        self.brand = self.page("Brand", extra="product: brand\nstage: design\n")
+        self.other = self.page("Other")
+        self.new = self.handoff_file(
+            "Handoffs/projects/x/1.md", "New", owner="x",
+            extra="product: shop\ncomponent: api\n")
+        self.old = self.handoff_file(
+            "Handoffs/projects/shop-web/2.md", "Old", owner="shop-web")
+        self.run = self.handoff_file("Handoffs/bots/shop-web/3.md", "Run", kind="run",
+                                     owner="shop-web")
+
+    def search(self, *filters: str) -> tuple[set[str], str]:
+        result = self.run_cli("recall", "search", "body synthetic", *filters, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for item in json.loads(result.stdout)["results"]:
+            self.assertEqual(set(item), {*recall.JSON_FIELDS, "score"})
+        return {item["path"] for item in json.loads(result.stdout)["results"]}, result.stderr
+
+    def test_each_filter_alone_and_together(self) -> None:
+        before = (self.vault / self.old).read_bytes()
+        shop = {self.web, self.api, self.hub, self.new, self.old}
+        for _again in range(2):  # The second search reads the cache.
+            for filters, expected in (
+                ((), {*shop, self.brand, self.other, self.run}),
+                (("--product", "shop"), shop), (("--product", "SHOP"), shop),
+                (("--component", "web"), {self.web, self.old}),
+                (("--component", "api"), {self.api, self.new}),
+                (("--stage", "design"), {self.web, self.brand}),
+                (("--product", "shop", "--stage", "design"), {self.web}),
+                (("--product", "shop", "--component", "web", "--type", "handoff"), {self.old}),
+                (("--product", "brand", "--component", "web"), set()),
+            ):
+                with self.subTest(filters=filters):
+                    self.assertEqual(self.search(*filters)[0], expected)
+        self.assertEqual((self.vault / self.old).read_bytes(), before)
+
+    def test_a_change_of_the_settings_counts_at_once(self) -> None:
+        self.search()
+        text = (self.vault / "pyproject.toml").read_text(encoding="utf-8")
+        write(self.vault, "pyproject.toml", text.replace("shop/shop-web", "shop/else"))
+        self.assertNotIn(self.old, self.search("--product", "shop")[0])
+
+    def test_an_unknown_name_gives_one_warning(self) -> None:
+        for filters in (("--product", "shoes"), ("--component", "app"),
+                        ("--product", "shoes", "--component", "app")):
+            with self.subTest(filters=filters):
+                found, error = self.search(*filters)
+                self.assertEqual((found, error.count("note: ")), (set(), 1))
+                self.assertIn(filters[1], error)
+        self.assertEqual(self.search("--product", "shop")[1], "")
+        result = self.run_cli("recall", "search", "x", "--stage", "later")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("later", result.stderr)
+
+
 class SearchCommandTests(RecallTestCase):
     def search(self, *arguments: str) -> list[str]:
         """Search as JSON and return the result paths."""
@@ -404,6 +473,7 @@ class SearchCommandTests(RecallTestCase):
             {
                 "type": "wiki", "kind": None, "status": None,
                 "project": None, "bot": None, "since": None,
+                "product": None, "component": None, "stage": None,
             },
         )
         self.assertEqual(
@@ -816,7 +886,7 @@ class SideEffectTests(RecallTestCase):
             "except SystemExit as stop:\n"
             "    assert stop.code == 0, stop.code\n"
             "top = {name.partition('.')[0] for name in sys.modules}\n"
-            "own = {'recall', 'handoff', 'install_agents', 'publish', 'records', 'registry', 'results', 'sync', 'vaultlib', 'yaml', '_yaml', '__main__'}\n"
+            "own = {'recall', 'handoff', 'install_agents', 'publish', 'records', 'registry', 'results', 'session_hook', 'sync', 'vaultlib', 'vaults', 'yaml', '_yaml', '__main__'}\n"
             "extra = {n for n in top - own - set(sys.stdlib_module_names)\n"
             "         if getattr(sys.modules.get(n), '__file__', None)}\n"
             "assert not extra, extra\n"
@@ -931,7 +1001,9 @@ class BenchTests(RecallTestCase):
 
         vault = make_bench_vault(self.vault.parent / "bench-vault")
         result = self.run_cli(
-            "recall", "bench", str(SHIPPED_BENCH), "--min-hit5", "0.8", vault=vault
+            # In a private copy, the shipped file belongs to another vault.
+            "recall", "bench", str(shutil.copy(SHIPPED_BENCH, self.vault.parent)),
+            "--min-hit5", "0.8", vault=vault
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")

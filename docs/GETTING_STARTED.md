@@ -24,7 +24,7 @@ Portable Obsidian settings are already committed: attachments use `Assets/`, lin
 6. Say "lint" for a health report.
 7. Run `uv run --locked python scripts/validate_vault.py --mode daily`.
 
-Keep the vault personal. Do not add company or work-confidential material; see the scope section in the [README](../README.md).
+A new vault is a personal vault. For the products of a company, make a separate vault with [Set up a work vault](WORK_VAULT.md). The scope section in the [README](../README.md) says what belongs in each kind.
 
 ## First strict-mode cycle (optional)
 

@@ -48,8 +48,8 @@ The owner names one of these:
    - `accept`: set `status: reviewed` and `reviewed_by: agent`. No owner action is needed.
    - `review`: set `status: draft` and leave the page in its section. Add a `Needs review:` line with the reason to the `log.md` entry.
    - Also send a page to review when you see a quantity written in words, a date you could not verify, or a conflict that the gate did not detect. The gate is a floor.
-   - Never edit a page that has `status: evergreen` or `reviewed_by: owner`. Write the proposed new version to `Wiki/_review/<Title> (proposed update).md` with `status: draft`, and add a `Needs review:` line to `log.md`.
-   - Never set `status: evergreen` or `reviewed_by: owner`. Only the owner does that.
+   - Never edit a page that has `status: evergreen` or a person in `reviewed_by` (`owner`, or a reviewer of a work vault). Write the proposed new version to `Wiki/_review/<Title> (proposed update).md` with `status: draft`, and add a `Needs review:` line to `log.md`.
+   - Never set `status: evergreen`, and never write the name of a person in `reviewed_by`. Only that person does that.
 9. Update `index.md`. Find the line of a page with a text search for its title. Add or correct one line per page in the matching section: wikilink, dash, one-sentence summary. Do not list pages that are in `Wiki/_review/`.
 10. Append one entry to the end of `log.md`:
 

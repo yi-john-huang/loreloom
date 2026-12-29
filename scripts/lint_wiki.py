@@ -18,6 +18,7 @@ def _load(name: str):
 validate_vault = _load("validate_vault")
 ingest_gate = _load("ingest_gate")
 recall = _load("recall")
+registry = recall.registry
 vaultlib = recall.vaultlib
 
 DEFAULT_STALE_DAYS = 180
@@ -26,7 +27,7 @@ SECTIONS = (
     ("orphan", "Orphan pages (no inbound link except index.md and log.md)"),
     ("unindexed", "Pages missing from index.md"),
     ("contradiction", "Unresolved contradictions"),
-    ("gate", "Reviewed pages that fail the auto-accept rule without reviewed_by: owner"),
+    ("gate", "Reviewed pages that fail the auto-accept rule, with no person in reviewed_by"),
     ("low", "Low-confidence pages"),
     ("queue", "Pages that wait for owner review"),
     ("stale", "Stale pages"),
@@ -37,6 +38,7 @@ def lint_findings(today: date, stale_days: int) -> dict[str, list[str]]:
     """Return findings by category for every lightweight Wiki page."""
     root = validate_vault.ROOT
     pages = validate_vault.wiki_pages()
+    config = registry.vault_config(root)
     findings: dict[str, list[str]] = {key: [] for key, _ in SECTIONS}
     findings["broken"] = validate_vault.wikilink_errors(pages)
 
@@ -67,7 +69,7 @@ def lint_findings(today: date, stale_days: int) -> dict[str, list[str]]:
         if (
             reasons
             and status in {"reviewed", "evergreen"}
-            and metadata.get("reviewed_by") != "owner"
+            and not registry.is_person(config, metadata.get("reviewed_by"))
         ):
             findings["gate"].append(f"{name}: {'; '.join(reasons)}")
         if metadata.get("confidence") == "low":
@@ -108,6 +110,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    try:
+        registry.vault_config(validate_vault.ROOT)
+    except vaultlib.ToolError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return error.code
     findings = lint_findings(date.today(), args.stale_days)
     bots = bot_findings()
     total = sum(len(items) for items in findings.values()) + len(bots or [])

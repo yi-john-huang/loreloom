@@ -28,9 +28,12 @@ updated: YYYY-MM-DD
 | `confidence` | yes | `high`: the source states the claim and the vault holds the source text. `medium`: the source is a paraphrase, an excerpt, or a reference only. `low`: the claim is an inference |
 | `sources` | yes | List of wikilinks or absolute HTTP(S) URLs. It may be empty only on a `draft` page |
 | `updated` | yes | Date of the last material edit, `YYYY-MM-DD` |
-| `reviewed_by` | no | `agent` when the auto-accept rule set `reviewed`; `owner` when the owner reviewed the page. Agents never edit a page marked `owner` |
+| `reviewed_by` | no | `agent` when the auto-accept rule set `reviewed`. Else the person who reviewed the page: `owner` in a personal vault, or a name in `reviewers` of `pyproject.toml` in a work vault. Agents never edit a page of a person. In a work vault, `evergreen` needs such a name |
 | `contradicts` | no | List of pages or sources that this page conflicts with. A non-empty list sends the page to review |
 | `migrated_from` | no | Path of the Knowledge note that the migration script copied |
+| `product` | no | A product in `[tool.loreloom.products]` of `pyproject.toml`. An unknown name gives a warning |
+| `component` | no | A component of the product. An unknown name gives a warning |
+| `stage` | no | `plan`, `requirements`, `design`, `build`, `test`, `release`, or `operate` |
 
 Other fields such as `tags`, `aliases`, `created`, and `agent` are allowed.
 
@@ -62,7 +65,10 @@ A handoff has `kind: session` or `kind: run`. The handoff tool writes the frontm
 | `created` | both | UTC time, for example `2026-12-27T09:00:00Z` |
 | `updated` | both | UTC time of the last status change |
 | `project` | session | Project name; it matches the folder |
-| `repository` | session | Repository name, without the address |
+| `repository` | session | Repository name without the address. In a work vault, the full name, such as `git.example.com/team/repository` |
+| `product` | session, optional | Product of the calling folder. A handoff without it gets the product of its repository in a search |
+| `component` | session, optional | Component of the calling folder |
+| `person` | session, optional | Label of the person who directed the session. The tool writes it in a work vault |
 | `branch` | session | Git branch, or `detached` |
 | `commit` | session | Commit that was checked out, 7 to 40 hex characters |
 | `dirty` | session | `true` when the working tree had uncommitted changes |

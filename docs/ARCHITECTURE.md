@@ -4,6 +4,24 @@
 
 The vault stores many subjects in one graph while separating notes by lifecycle and authority. A note about a conference can connect technology, career, travel, and food without being duplicated into four topic folders.
 
+## Two kinds of vault
+
+A personal vault holds the notes of one owner. A work vault holds the knowledge of the products of one company, for several people. Both have the same folders, the same files, and the same commands. `kind` in `pyproject.toml` changes only these rules: who can review a page, how the lists name a repository, and if a handoff needs the label of a person.
+
+One computer can know several vaults. `~/.config/loreloom/config.toml` names them. `scripts/registry.py` chooses one vault for each command, before the command reads a file:
+
+```text
+folder of the command
+   |
+   +-- in a checkout of a vault ------------> this vault and this checkout
+   +-- in a repository that a vault lists --> that vault
+   +-- `--vault` or LORELOOM_VAULT ---------> the named vault
+   +-- only one vault, and it is personal --> this vault
+   +-- else --------------------------------> the command stops
+```
+
+[Set up a work vault](WORK_VAULT.md) explains the rules and their limits.
+
 ## Two flows
 
 Loreloom has a default lightweight flow and an optional strict mode. Both use the same folders and the same Markdown files.

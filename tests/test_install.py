@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+from typing import Callable
+from unittest import mock
 
 from scripts import loreloom
 
 from tests.vault_fixtures import (
-    HANDOFF_CONFIG, handoff, make_repository, make_vault, vault_config, wiki_page, write,
+    HANDOFF_CONFIG, git, handoff, make_repository, make_vault, vault_config, wiki_page, write,
 )
 
 install_agents = loreloom.install_agents
@@ -110,12 +116,13 @@ class InstallCase(unittest.TestCase):
         } | extra
 
     def run_tool(
-        self, *arguments: str, links: bool = True, vault: Path | None = None
+        self, *arguments: str, links: bool = True, vault: Path | None = None,
+        cwd: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         script = str((vault or self.vault) / "scripts" / "loreloom.py")
         start = [] if links else ["-c", NO_LINKS]
         return subprocess.run(
-            [sys.executable, *start, script, "install", *arguments], cwd=self.root,
+            [sys.executable, *start, script, "install", *arguments], cwd=cwd or self.root,
             env=self.environment(), capture_output=True, encoding="utf-8", check=False,
         )
 
@@ -124,6 +131,10 @@ class InstallCase(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         return result.stdout + result.stderr
+
+    def names(self) -> list[str]:
+        text = (self.config / "config.toml").read_text(encoding="utf-8")
+        return list(tomllib.loads(text)["vaults"])
 
     def skill(self, name: str, agent: str = ".claude") -> Path:
         return self.home / agent / "skills" / name
@@ -162,6 +173,7 @@ class LinkTests(InstallCase):
         self.assertFalse(os.path.lexists(self.skill("handoff")))
 
     def test_a_moved_vault_is_followed(self) -> None:
+        make_repository(self.vault, "https://git.example.com/mei/notes")
         self.install()
         moved = self.root / "moved"
         self.vault.rename(moved)
@@ -252,9 +264,10 @@ class ForeignTargetTests(InstallCase):
 
     def test_foreign_files_stay(self) -> None:
         config = write(self.config, "config.toml", 'vault = "/another/vault"\n')
-        self.assertIn("config.toml", self.install(code=1))
-        self.assertEqual(config.read_text(encoding="utf-8"), 'vault = "/another/vault"\n')
-        self.install("--uninstall")
+        self.install()
+        self.assertEqual(self.names(), ["vault", self.vault.name])
+        self.install("--uninstall", cwd=self.vault)
+        self.assertEqual(self.names(), ["vault"])
         self.assertTrue(config.is_file())
 
     def test_a_folder_that_cannot_be_made_is_reported(self) -> None:
@@ -276,6 +289,31 @@ class ForeignTargetTests(InstallCase):
         before = snapshot(self.home)
         self.assertIn("installed.json", self.install(code=2))
         self.assertEqual(snapshot(self.home), before)
+
+    def test_the_public_framework_is_not_a_vault(self) -> None:
+        make_repository(self.vault, f"https://{install_agents.registry.PUBLIC_FRAMEWORK}.git")
+        self.assertIn("public Loreloom framework", self.install(code=2))
+        self.assertEqual(snapshot(self.home), {})
+
+    def test_no_hook_runs_a_program_of_somebody_else(self) -> None:
+        mine = write(self.launcher.parent, "loreloom", "#!/bin/sh\necho mine\n")
+        self.assertIn("no hook is added", self.install(code=1))
+        self.assertFalse((self.home / ".claude/settings.json").exists())
+        self.assertFalse((self.home / ".codex/hooks.json").exists())
+        self.install("--uninstall")
+        self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [mine])
+
+    @unittest.skipIf(WINDOWS, "makes a link")
+    def test_a_linked_user_file_and_a_foreign_lock_file_stay(self) -> None:
+        real = write(self.root, "dotfiles/config.toml", "# mine\n")
+        self.config.mkdir(parents=True)
+        (self.config / "config.toml").symlink_to(real)
+        lock = write(self.config, "config.lock", "mine")
+        self.install()
+        self.install("--uninstall")
+        self.assertTrue((self.config / "config.toml").is_symlink())
+        self.assertTrue(real.exists())
+        self.assertEqual(lock.read_text(encoding="utf-8"), "mine")
 
     def test_a_folder_without_settings_is_not_a_vault(self) -> None:
         (self.vault / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
@@ -302,6 +340,293 @@ class UninstallTests(InstallCase):
         (self.config / "config.toml").unlink()
         self.install("--uninstall")
         self.assertFalse(self.record.exists())
+
+
+@unittest.skipIf(WINDOWS, "runs the shell launcher")
+class SeveralVaultTests(InstallCase):
+    """A personal and a work vault on one computer."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.vault.rename(self.root / "garden")
+        self.vault = self.root / "garden"
+        self.configure(self.vault, "0.1.0", 'repositories = ["Plants", "notes"]')
+        self.shop = make_tool_vault(self.root / "shop-wiki")
+        self.configure(self.shop, "0.2.0", 'repositories = ["git.example.com/shop/shop-web"]',
+                       'kind = "work"\nreviewers = ["mei"]')
+        self.files = (self.home / ".claude/settings.json", self.home / ".codex/hooks.json")
+
+    def install(self, *arguments: str, code: int = 0, **options: object) -> str:
+        """Run it in the folder of the vault, as a person does."""
+        return super().install(*arguments, code=code, cwd=options["vault"], **options)
+
+    def configure(self, vault: Path, version: str, handoffs: str, settings: str = "") -> None:
+        write(vault, "pyproject.toml", (
+            f'[project]\nname = "x"\nversion = "{version}"\n[tool.loreloom]\n{settings}\n'
+            f"[tool.loreloom.handoffs]\nenabled = true\n{handoffs}\n"))
+        write(vault, "Wiki/concepts/Tea.md", wiki_page(f"Green tea of {vault.name}"))
+
+    def launch(self, *arguments: str, cwd: Path | None = None, code: int = 0) -> str:
+        result = subprocess.run(
+            [str(self.launcher), *arguments], cwd=cwd or self.root, env=self.environment(),
+            capture_output=True, encoding="utf-8", check=False)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def state(self) -> dict[str, object]:
+        """Return what matters, without the order in which the vaults came."""
+        return {
+            "names": sorted(self.names()), "launcher": self.launcher.read_bytes(),
+            "links": {name: os.readlink(self.skill(name, agent))
+                      for agent in AGENTS for name in SKILLS},
+            "settings": [path.read_bytes() for path in self.files]}
+
+    def hook(self, folder: Path) -> str:
+        command = json.loads(self.files[0].read_text())["hooks"]["SessionStart"][0]["hooks"][0]
+        return subprocess.run(
+            ["sh", "-c", command["command"]], input=json.dumps({"cwd": str(folder)}),
+            env=self.environment(), capture_output=True, encoding="utf-8", check=True).stdout
+
+    def test_both_orders_give_the_same_result(self) -> None:
+        states = []
+        for order in ((self.vault, self.shop), (self.shop, self.vault)):
+            for vault in order:
+                self.install(vault=vault)
+            states.append(self.state())
+            before = snapshot(self.home)
+            for vault in order:
+                self.assertIn("Nothing to change", self.install(vault=vault))
+            self.assertEqual(snapshot(self.home), before)
+            for name in ("garden", "shop-wiki"):
+                self.assertIn(f"Green tea of {name}", self.launch(
+                    "--vault", name, "recall", "search", "tea"))
+            for vault in order:
+                self.install("--uninstall", vault=vault)
+            self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [])
+        self.assertEqual(*states)
+        self.assertEqual(states[0]["names"], ["garden", "shop-wiki"])
+        self.assertIn(str(self.shop), states[0]["links"]["recall"])  # The newest version.
+
+    def test_the_short_names_that_stop_working_are_named_first(self) -> None:
+        self.assertNotIn("Plants", self.install(vault=self.vault))
+        shown = self.install(vault=self.shop)
+        self.assertLess(shown.index("Plants"), shown.index("shop-wiki"))
+        self.assertIn("notes", shown)
+        self.configure(self.shop, "0.2.0", 'repositories = ["git.example.com/shop/new"]',
+                       'kind = "work"\nreviewers = ["mei"]')
+        shown = self.install(vault=self.shop)
+        self.assertIn("registered", shown)
+        self.assertNotIn("Plants", shown)
+
+    def test_the_other_vault_works_after_an_uninstall(self) -> None:
+        write(self.vault, "pyproject.toml", (self.vault / "pyproject.toml").read_text().replace(
+            "[tool.loreloom]\n", '[tool.loreloom]\nagents = ["codex"]\n'))
+        for vault in (self.vault, self.shop):
+            self.install(vault=vault)
+        self.install("--uninstall", vault=self.shop)
+        self.assertEqual(self.names(), ["garden"])
+        self.assertNotIn(str(self.shop), self.launcher.read_text(encoding="utf-8"))
+        self.assertTrue(self.skill("recall", ".codex").resolve().is_relative_to(self.vault))
+        self.assertIn("Green tea", self.launch("recall", "search", "tea"))
+        self.assertTrue(self.files[1].is_file())
+        # No vault names Claude Code any more.
+        self.assertFalse(os.path.lexists(self.skill("recall")) or self.files[0].exists())
+
+    def test_the_last_uninstall_restores_the_settings(self) -> None:
+        odd = b'{"theme":"dark",\r\n     "list": [1,2,\n3] }'
+        for path in self.files:
+            path.parent.mkdir()
+            path.write_bytes(odd)
+        for vault in (self.vault, self.shop):
+            self.install(vault=vault)
+        copies = [path for path in self.config.iterdir() if path.suffix == ".copy"]
+        self.assertEqual([path.stat().st_mode & 0o777 for path in copies], [0o600, 0o600])
+        document = json.loads(self.files[1].read_text(encoding="utf-8"))
+        self.files[1].write_text(json.dumps(document | {"later": True}), encoding="utf-8")
+        for vault in (self.vault, self.shop):
+            self.install("--uninstall", vault=vault)
+        self.assertEqual(self.files[0].read_bytes(), odd)
+        self.assertEqual(json.loads(self.files[1].read_text(encoding="utf-8")),
+                         {"theme": "dark", "list": [1, 2, 3], "later": True})
+        self.assertFalse(self.config.exists())
+
+    def test_the_others_work_when_the_newest_folder_is_missing(self) -> None:
+        app = make_repository(self.root / "notes", "https://git.example.com/mei/seeds")
+        text = (self.vault / "pyproject.toml").read_text(encoding="utf-8")
+        write(self.vault, "pyproject.toml", text.replace('"notes"', '"git.example.com/mei/seeds"'))
+        write(self.vault, "Handoffs/projects/seeds/1.md", handoff("Water them", owner="seeds"))
+        for vault in (self.vault, self.shop):
+            self.install(vault=vault)
+        self.shop.rename(self.root / "away")
+        before = snapshot(self.home)
+        shown = self.launch("--vault", "garden", "recall", "search", "tea")
+        self.assertIn("Green tea of garden", shown)
+        self.assertIn("loreloom install", shown)
+        self.assertIn("Water them", self.hook(app))
+        self.assertEqual(snapshot(self.home), before)
+        self.install(vault=self.vault)
+        self.assertTrue(self.skill("recall").resolve().is_relative_to(self.vault))
+        self.assertNotIn("loreloom install", self.launch("recall", "search", "tea", cwd=self.vault))
+        self.assertIn("missing", self.launch("vaults"))
+        self.launch("--vault", "shop-wiki", "install", "--uninstall")
+        self.assertEqual(self.names(), ["garden"])
+
+    def test_the_calling_vault_is_meant(self) -> None:
+        self.install(vault=self.shop)  # The launcher runs the code of this vault.
+        self.launch("install", cwd=self.vault / "Wiki")
+        self.assertEqual(self.names(), ["shop-wiki", "garden"])
+        before = snapshot(self.home)
+        for words in (("install",), ("install", "--uninstall")):
+            shown = self.launch(*words, code=2)
+            self.assertIn("--vault", shown)
+            self.assertIn("garden", shown)
+        self.launch("--vault", "nothing", "install", code=2)
+        self.assertEqual(snapshot(self.home), before)
+        self.launch("install", "--uninstall", cwd=self.shop)
+        self.assertEqual(self.names(), ["garden"])
+        self.launch("install", "--uninstall")
+        self.assertFalse(self.launcher.exists())
+
+    def test_an_older_framework_never_runs_for_several_vaults(self) -> None:
+        """It knows one vault, so it would read the wrong one."""
+        self.configure(self.shop, "0.1.0", 'repositories = ["git.example.com/shop/shop-web"]',
+                       'kind = "work"\nreviewers = ["mei"]')
+        self.install(vault=self.vault)
+        for name in ("registry.py", "vaults.py"):
+            (self.vault / "scripts" / name).unlink()
+        shown = self.install(vault=self.shop)
+        self.assertIn("garden has an older Loreloom", shown)
+        launcher = self.launcher.read_text(encoding="utf-8")
+        self.assertIn(str(self.shop), launcher)
+        self.assertNotIn(str(self.vault), launcher)
+        self.assertTrue(self.skill("recall").resolve().is_relative_to(self.shop))
+        self.assertIn("garden", self.launch("vaults"))
+        self.assertIn("Green tea of garden", self.launch(
+            "recall", "search", "tea", cwd=self.vault))
+        (self.shop / ".venv").unlink()
+        self.assertEqual(self.hook(self.shop), "")
+
+    def test_a_missing_vault_comes_last_also_without_a_version(self) -> None:
+        for vault in (self.vault, self.shop):
+            write(vault, "pyproject.toml", "[tool.loreloom]\n")
+            self.install(vault=vault)
+        self.vault.rename(self.root / "away")
+        self.install(vault=self.shop)
+        self.assertTrue(self.skill("recall").resolve().is_relative_to(self.shop))
+        self.assertNotIn("missing", self.launch("recall", "search", "tea", cwd=self.shop))
+
+    def test_a_missing_vault_is_named_with_the_way_out(self) -> None:
+        """Without `origin`, nobody knows that the vault in the new place is the same."""
+        self.install(vault=self.vault)
+        self.assertNotIn("is missing", self.install(vault=self.shop))
+        moved = self.root / "moved garden"
+        self.vault.rename(moved)
+        shown = self.install(vault=moved)
+        command = "loreloom --vault garden install --uninstall"
+        self.assertIn(command, shown)
+        self.launch(*command.split()[1:])
+        self.assertEqual(sorted(self.names()), ["moved garden", "shop-wiki"])
+        self.assertNotIn("is missing", self.install(vault=moved))
+
+    def test_the_uninstaller_needs_no_installation_before(self) -> None:
+        make_repository(self.vault)
+        make_repository(self.shop, "https://git.example.com/shop/shop-wiki")
+        for vault in (self.vault, self.shop):
+            self.install(vault=vault)
+        self.vault.rename(self.root / "away")
+        self.shop.rename(self.vault)
+        self.install("--uninstall", vault=self.vault)
+        self.assertEqual(self.names(), ["garden"])
+
+    def test_ties_that_end_are_named(self) -> None:
+        make_repository(self.vault)
+        notes = make_repository(self.root / "local notes")
+        self.install(vault=self.vault)
+        self.launch("vaults", "tie", "garden", cwd=notes)
+        self.assertNotIn("tied", self.install(vault=self.vault))
+        git(self.vault, "remote", "add", "origin", "https://git.example.com/mei/garden")
+        self.assertIn("loreloom vaults tie", self.install(vault=self.vault))
+
+    def test_the_uninstaller_means_the_vault_that_is_here_now(self) -> None:
+        for vault in (self.vault, self.shop):
+            make_repository(vault, f"https://git.example.com/mei/{vault.name}")
+            self.install(vault=vault)
+        self.vault.rename(self.root / "away")
+        self.shop.rename(self.vault)
+        self.install(vault=self.vault)
+        self.install("--uninstall", vault=self.vault)
+        self.assertEqual(self.names(), ["garden"])
+        self.install("--uninstall", vault=self.vault)
+        self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [])
+
+    def test_an_installation_writes_down_what_each_vault_has_now(self) -> None:
+        """The last known repositories of a vault count when its folder is missing."""
+        make_repository(self.vault, "https://git.example.com/mei/garden")
+        for is_old in (True, False):
+            with self.subTest(old=is_old):
+                (self.config / "config.toml").unlink(missing_ok=True)
+                if is_old:
+                    write(self.config, "config.toml", f"vault = {json.dumps(str(self.vault))}\n")
+                else:
+                    self.install(vault=self.vault)
+                name = f"git.example.com/mei/seeds-{is_old}".lower()
+                self.configure(self.vault, "0.1.0", f'repositories = ["{name}"]')
+                self.install(vault=self.shop)
+                self.vault.rename(self.root / "away")
+                seeds = make_repository(self.root / f"seeds-{is_old}", f"https://{name}")
+                self.launch("--vault", "shop-wiki", "recall", "search", "tea", cwd=seeds, code=3)
+                (self.root / "away").rename(self.vault)
+
+    def test_two_installers_at_the_same_time_leave_one_correct_record(self) -> None:
+        running = [subprocess.Popen(
+            [sys.executable, str(vault / "scripts/loreloom.py"), "install"], cwd=vault,
+            env=self.environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            for vault in (self.vault, self.shop) for _ in range(3)]
+        for process in running:
+            shown = process.communicate()[0].decode()
+            self.assertEqual(process.returncode, 0, shown)
+        self.assertEqual(sorted(self.names()), ["garden", "shop-wiki"])
+        for vault in (self.vault, self.shop):
+            self.install("--uninstall", vault=vault)
+        self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [])
+
+    def test_the_label_of_the_person_stays(self) -> None:
+        self.install(vault=self.vault)
+        self.launch("vaults", "person", "mei")
+        self.install("--uninstall", vault=self.vault)
+        text = (self.config / "config.toml").read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(text), {"person": "mei"})
+
+    def test_the_items_of_the_present_installer_are_replaced(self) -> None:
+        """Its record holds the user file, and its hook names the script of the vault."""
+        old = f"{self.vault}/.venv/bin/python {self.vault}/scripts/session_hook.py 2>/dev/null || :"
+        document = {"theme": "dark", "hooks": {"SessionStart": [
+            {"hooks": [{"type": "command", "command": old, "timeout": 10}]},
+            {"hooks": [HookTests.OTHER]}]}}
+        items = []
+        for path in self.files:
+            write(path.parent, path.name, json.dumps(document, indent=2) + "\n")
+            items.append({"path": str(path), "kind": "hook", "command": old, "made": ["hooks"]})
+        config = write(self.config, "config.toml", f"vault = {json.dumps(str(self.vault))}\n")
+        launcher = write(self.launcher.parent, "loreloom", "#!/bin/sh\nold\n")
+        items += [{"path": str(path), "kind": "file",
+                   "sha256": install_agents._hash_file(path)} for path in (config, launcher)]
+        write(self.config, "installed.json", json.dumps({"items": items}))
+        app = make_repository(self.root / "notes")
+        write(self.vault, "Handoffs/projects/notes/1.md", handoff("Water them", owner="notes"))
+        self.assertIn("Water them", self.hook(app))
+        self.install(vault=self.vault)
+        for path in self.files:
+            groups = json.loads(path.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+            self.assertEqual(len(groups), 2)
+            self.assertIn("session-hook --agent", groups[0]["hooks"][0]["command"])
+            self.assertEqual(groups[1], {"hooks": [HookTests.OTHER]})
+        self.assertIn("Water them", self.hook(app))
+        self.assertEqual(self.names(), ["garden"])
+        self.install("--uninstall", vault=self.vault)
+        self.assertEqual(json.loads(self.files[0].read_text(encoding="utf-8")), {
+            "theme": "dark", "hooks": {"SessionStart": [{"hooks": [HookTests.OTHER]}]}})
+        self.assertFalse(self.config.exists())
 
 
 class CopyTests(InstallCase):
@@ -396,7 +721,7 @@ class HookTests(InstallCase):
         groups = json.loads(path.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
         return [
             group for group in groups
-            if any("session_hook.py" in hook["command"] for hook in group["hooks"])
+            if any("session-hook --agent" in hook["command"] for hook in group["hooks"])
         ]
 
     def test_one_entry_comes_after_the_hooks_of_the_owner(self) -> None:
@@ -504,13 +829,13 @@ class HookTests(InstallCase):
         document = json.loads(self.claude.read_text(encoding="utf-8"))
         document["hooks"]["SessionStart"].append({"hooks": [self.OTHER]})
         self.settings(self.claude, document)
+        before = self.claude.read_bytes()
         moved = self.root / "moved"
         self.vault.rename(moved)
         self.install(vault=moved)
-        groups = json.loads(self.claude.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
-        self.assertEqual(len(groups), 2)
-        self.assertIn(moved.as_posix(), groups[0]["hooks"][0]["command"])
-        self.assertEqual(groups[1], {"hooks": [self.OTHER]})
+        self.assertEqual(self.claude.read_bytes(), before)
+        self.assertIn(self.launcher.as_posix(), before.decode())
+        self.assertIn(moved.as_posix(), self.launcher.read_text(encoding="utf-8"))
 
     def test_a_change_of_another_program_at_the_same_time_is_kept(self) -> None:
         self.settings(self.claude, self.sample())
@@ -518,8 +843,169 @@ class HookTests(InstallCase):
         settings.add("our command")
         newer = self.settings(self.claude, {"theme": "light"})
         with self.assertRaises(install_agents.Skipped):
-            settings.save()
+            settings.save(settings.render())
         self.assertEqual(self.claude.read_bytes(), newer)
+
+    def test_a_hook_that_the_owner_added_or_changed_stays(self) -> None:
+        for case in ("after", "before", "changed"):
+            for change in ({"timeout": 45}, {}):
+                with self.subTest(case=case, change=change):
+                    self.settings(self.claude, {"theme": "dark"})
+                    self.install()
+                    document = json.loads(self.claude.read_text(encoding="utf-8"))
+                    (ours,) = document["hooks"]["SessionStart"]
+                    mine = {"matcher": "resume", "hooks": [ours["hooks"][0] | change]}
+                    document["hooks"]["SessionStart"] = {
+                        "after": [ours, mine], "before": [mine, ours], "changed": [mine]}[case]
+                    self.settings(self.claude, document)
+                    self.assertIn("a hook that you added", self.install("--uninstall", code=1))
+                    self.assertEqual(json.loads(self.claude.read_text(encoding="utf-8")),
+                                     {"theme": "dark", "hooks": {"SessionStart": [mine]}})
+                    self.assertFalse(self.config.exists())
+
+    def test_a_new_command_does_not_bring_old_settings_back(self) -> None:
+        self.settings(self.claude, {"theme": "dark"})
+        for is_changed in (False, True):
+            with self.subTest(changed=is_changed):
+                with mock.patch.object(install_agents, "hook_command", lambda *_words: "old"):
+                    self.assertEqual(self.in_process(), 0)
+                if is_changed:
+                    self.add_setting()
+                self.assertEqual(self.in_process(), 0)
+                self.assertNotIn('"old"', self.claude.read_text(encoding="utf-8"))
+                self.assertEqual(self.in_process("--uninstall"), 0)
+                self.assertEqual(json.loads(self.claude.read_text(encoding="utf-8")),
+                                 {"theme": "dark"} | ({"later": True} if is_changed else {}))
+
+    def test_a_foreign_file_in_the_place_of_the_copy_stays(self) -> None:
+        self.settings(self.claude, {"theme": "dark"})
+        before = self.claude.read_bytes()
+        with mock.patch.dict(os.environ, self.environment(), clear=True):
+            kept = install_agents._copy_of(self.claude)
+        write(kept.parent, kept.name, "mine")
+        self.assertIn(kept.name, self.install(code=1))
+        self.assertEqual(self.claude.read_bytes(), before)
+        self.install("--uninstall")
+        self.assertEqual(kept.read_text(encoding="utf-8"), "mine")
+
+    def test_a_damaged_copy_is_not_restored(self) -> None:
+        self.settings(self.claude, {"theme": "dark"})
+        self.install()
+        (kept,) = self.config.glob("*.copy")
+        kept.write_text("damaged", encoding="utf-8")
+        self.install("--uninstall")
+        self.assertEqual(json.loads(self.claude.read_text(encoding="utf-8")), {"theme": "dark"})
+        self.assertFalse(self.config.exists())
+
+    def in_process(self, *words: str, vault: Path | None = None) -> int:
+        """Run the installer here, so that a test can change one of its steps."""
+        options = argparse.Namespace(
+            vault=str(vault or self.vault), uninstall="--uninstall" in words)
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, self.environment(), clear=True), (
+                contextlib.redirect_stdout(output)), contextlib.redirect_stderr(output):
+            return install_agents.run(options)
+
+    def test_a_save_during_each_change_of_the_settings_stays(self) -> None:
+        exchange = install_agents.vaultlib.exchange_file
+        for has_file in (True, False):
+            for word, moment in (("", "before"), ("", "after"), ("--uninstall", "before")):
+                with self.subTest(has_file=has_file, word=word, moment=moment):
+                    self.claude.unlink(missing_ok=True)
+                    if has_file:
+                        self.settings(self.claude, {"theme": "dark"})
+                    if word:
+                        self.assertEqual(self.in_process(), 0)
+
+                    def save(path: Path, *words: object) -> None:
+                        if path == self.claude and moment == "before":
+                            self.add_setting()
+                        exchange(path, *words)
+                        if path == self.claude and moment == "after":
+                            self.add_setting()
+
+                    with mock.patch.object(install_agents.vaultlib, "exchange_file", save):
+                        code = self.in_process(word)
+                    self.assertEqual(code, int(moment == "before"))
+                    self.in_process("--uninstall")
+                    document = json.loads(self.claude.read_text(encoding="utf-8"))
+                    self.assertTrue(document.pop("later"))
+                    self.assertEqual(document, {"theme": "dark"} if has_file else {})
+                    self.assertFalse(self.config.exists())
+
+    def add_setting(self) -> None:
+        """Save as an agent does: read all settings, add one, and write them."""
+        text = self.claude.read_text(encoding="utf-8") if self.claude.exists() else "{}"
+        self.settings(self.claude, json.loads(text) | {"later": True})
+
+    @unittest.skipIf(WINDOWS, "makes links")
+    def test_a_stop_after_each_step_leaves_nothing_unknown(self) -> None:
+        """A second installation repairs it, and an uninstall removes everything."""
+        self.settings(self.claude, {"theme": "dark"})
+        self.stop_after_each_step(self.vault)
+
+    @unittest.skipIf(WINDOWS, "makes links")
+    def test_a_stop_during_the_installation_of_a_second_vault(self) -> None:
+        """Then the launcher and the links change from one version to the next."""
+        self.settings(self.claude, {"theme": "dark"})
+        newer = make_tool_vault(self.root / "newer")
+        write(newer, "pyproject.toml", '[project]\nversion = "9.0"\n[tool.loreloom]\n')
+        self.stop_after_each_step(newer, self.vault)
+
+    def stop_after_each_step(self, vault: Path, *first: Path) -> None:
+        before = self.contents()
+        library, steps = install_agents.vaultlib, 1
+        while True:
+            for words in (("",), ()):
+                for other in first:
+                    self.assertEqual(self.in_process(vault=other), 0)
+                count = 0
+
+                def stopping(real: Callable[..., object]) -> Callable[..., object]:
+                    def step(*given: object, **options: object) -> object:
+                        nonlocal count
+                        if count >= steps:  # The process does not live any more.
+                            raise KeyboardInterrupt
+                        count += 1
+                        result = real(*given, **options)
+                        if count == steps:
+                            raise KeyboardInterrupt
+                        return result
+                    return step
+
+                with contextlib.ExitStack() as patches:
+                    for place, name in (
+                        (os, "replace"), (os, "rename"), (os, "unlink"), (os, "symlink"),
+                        (os, "link"), (library, "_swap"),
+                    ):
+                        patches.enter_context(mock.patch.object(
+                            place, name, stopping(getattr(place, name))))
+                    try:
+                        self.in_process(vault=vault)
+                    except KeyboardInterrupt:
+                        is_stopped = True
+                    else:
+                        is_stopped = False
+                with self.subTest(steps=steps, next=words):
+                    if "" in words:
+                        self.assertEqual(self.in_process(vault=vault), 0)
+                        self.assertEqual(len(self.ours(self.claude)), 1)
+                        self.assertNotIn("before", self.record.read_text(encoding="utf-8"))
+                    for place in (vault, *first):
+                        self.assertEqual(self.in_process("--uninstall", vault=place), 0)
+                    self.assertEqual(self.contents(), before)
+            if not is_stopped:
+                break
+            steps += 1
+        self.assertGreater(steps, 15)
+
+    def contents(self) -> dict[str, bytes | str]:
+        """Return each file and link. A stopped command can leave a temporary file."""
+        return {
+            path.relative_to(self.home).as_posix():
+                os.readlink(path) if path.is_symlink() else path.read_bytes()
+            for path in self.home.rglob("*")
+            if (path.is_symlink() or path.is_file()) and ".loreloom-" not in str(path)}
 
     @unittest.skipIf(WINDOWS, "uses file modes and links")
     def test_the_mode_and_a_link_to_the_file_stay(self) -> None:
@@ -550,6 +1036,7 @@ class HookTests(InstallCase):
                 )
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 self.assertEqual("Fix the login test" in result.stdout, state == "installed")
+                self.assertEqual((self.vault / ".venv").exists(), state == "installed")
             (self.vault / ".venv").unlink(missing_ok=True)
 
 

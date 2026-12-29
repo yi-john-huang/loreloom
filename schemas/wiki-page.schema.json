@@ -16,11 +16,14 @@
       "items": {"type": "string", "minLength": 1}
     },
     "updated": {"type": "string", "format": "date"},
-    "reviewed_by": {"enum": ["agent", "owner"]},
+    "reviewed_by": {"type": "string", "minLength": 1},
     "contradicts": {
       "type": "array",
       "items": {"type": "string", "minLength": 1}
     },
-    "migrated_from": {"type": "string", "minLength": 1}
+    "migrated_from": {"type": "string", "minLength": 1},
+    "product": {"type": "string", "minLength": 1},
+    "component": {"type": "string", "minLength": 1},
+    "stage": {"enum": ["plan", "requirements", "design", "build", "test", "release", "operate"]}
   }
 }

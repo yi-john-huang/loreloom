@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from typing import Callable
+from unittest import mock
 
 from scripts import vaultlib
 
@@ -111,13 +115,21 @@ class ResolveVaultTests(unittest.TestCase):
     def resolve(self, env: dict[str, str], cwd: Path):
         return vaultlib.resolve_vault(env=env, cwd=cwd, config_dir=self.config_dir)
 
-    def test_environment_variable_wins(self) -> None:
-        found = self.resolve({"LORELOOM_VAULT": str(self.env_vault)}, self.repo_vault)
+    def test_the_environment_variable_comes_before_the_install_record(self) -> None:
+        found = self.resolve({"LORELOOM_VAULT": str(self.env_vault)}, self.elsewhere)
         self.assertEqual(found.path, self.env_vault)
         self.assertEqual(found.source, "LORELOOM_VAULT")
 
-    def test_install_record_beats_the_current_repository(self) -> None:
+    def test_the_current_vault_comes_first(self) -> None:
         found = self.resolve({}, self.repo_vault)
+        self.assertEqual(found.path, self.repo_vault)
+        self.assertEqual(found.source, "current repository")
+        with self.assertRaises(vaultlib.ToolError) as caught:
+            self.resolve({"LORELOOM_VAULT": str(self.env_vault)}, self.repo_vault)
+        self.assertEqual(caught.exception.code, vaultlib.EXIT_REFUSED)
+
+    def test_the_install_record_is_used_in_another_place(self) -> None:
+        found = self.resolve({}, self.elsewhere)
         self.assertEqual(found.path, self.record_vault)
         self.assertEqual(found.source, "install record")
 
@@ -461,6 +473,108 @@ class HandoffIdentityTests(unittest.TestCase):
             self.assertIn(f"`{name}`", guide)
         self.assertRegex(guide, r"(?i)a bot name is a label, not an authentication")
         self.assertRegex(guide, r"(?i)the screen does not catch every secret")
+
+class ExchangeFileTests(unittest.TestCase):
+    """Another program can save a file at any moment. Its version always stays."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.file = self.folder / "settings.json"
+
+    def check(self, expected: bytes | None) -> None:
+        """Look at the file, and at what the function left beside it."""
+        self.assertEqual(self.file.read_bytes() if self.file.exists() else None, expected)
+        self.assertEqual([path.name for path in self.folder.iterdir() if path != self.file], [])
+
+    def without_an_exchange(self) -> object:
+        return mock.patch.object(vaultlib, "_swap", return_value=False)
+
+    def test_a_file_is_made_changed_and_removed(self) -> None:
+        for has_exchange in (True, False):
+            with contextlib.nullcontext() if has_exchange else self.without_an_exchange():
+                vaultlib.exchange_file(self.file, None, b"one", 0o600)
+                self.check(b"one")
+                vaultlib.exchange_file(self.file, b"one", b"two", 0o640)
+                self.check(b"two")
+                if os.name != "nt":
+                    self.assertEqual(self.file.stat().st_mode & 0o777, 0o640)
+                vaultlib.exchange_file(self.file, b"two", None)
+                self.check(None)
+
+    def test_another_version_before_the_change_stays(self) -> None:
+        for present, expected, new in (
+            (b"other", b"one", b"two"), (b"other", b"one", None), (b"other", None, b"two"),
+            (None, b"one", b"two"), (None, b"one", None),
+        ):
+            with self.subTest(present=present, expected=expected, new=new):
+                self.file.unlink(missing_ok=True)
+                if present:
+                    self.file.write_bytes(present)
+                with self.assertRaises(vaultlib.FileChanged):
+                    vaultlib.exchange_file(self.file, expected, new, 0o600)
+                self.check(present)
+
+    def save(self, data: bytes, in_place: bool) -> None:
+        """Save as an editor or an agent does: into the file, or as a new one."""
+        if in_place:
+            self.file.write_bytes(data)
+        else:
+            other = self.folder.parent / f"{self.folder.name}.other"
+            other.write_bytes(data)
+            other.replace(self.file)
+
+    def test_a_save_at_the_moment_of_the_change_stays(self) -> None:
+        swap, move, link = vaultlib._swap, os.replace, os.link
+        for name, real, expected, new, styles in (
+            ("_swap", swap, b"one", b"two", (True, False)),
+            ("replace", move, b"one", None, (True, False)),
+            ("replace", move, b"one", b"two", (True,)),  # Without an exchange.
+            ("link", link, None, b"two", (True, False)),
+        ):
+            if name == "_swap" and sys.platform != "linux":
+                continue
+            for in_place in styles:
+                with self.subTest(step=name, new=new, in_place=in_place):
+                    self.file.unlink(missing_ok=True)
+                    if expected:
+                        self.file.write_bytes(expected)
+                    is_saved = False
+
+                    def step(*words: object) -> object:
+                        nonlocal is_saved
+                        if not is_saved:
+                            is_saved = True
+                            self.save(b"other", in_place)
+                        return real(*words)
+
+                    place = vaultlib if name == "_swap" else os
+                    old_system = name == "replace" and new is not None
+                    with self.without_an_exchange() if old_system else contextlib.nullcontext(), (
+                            mock.patch.object(place, name, step)):
+                        with self.assertRaises(vaultlib.FileChanged):
+                            vaultlib.exchange_file(self.file, expected, new, 0o600)
+                    self.assertTrue(is_saved)
+                    self.check(b"other")
+
+    @unittest.skipIf(sys.platform != "linux", "uses the exchange of Linux")
+    def test_the_newest_of_two_saves_stays(self) -> None:
+        swap, count = vaultlib._swap, 0
+
+        def step(*words: Path) -> bool:
+            nonlocal count
+            count += 1
+            if count < 3:
+                self.save(b"other %d" % count, False)
+            return swap(*words)
+
+        self.file.write_bytes(b"one")
+        with mock.patch.object(vaultlib, "_swap", step):
+            with self.assertRaises(vaultlib.FileChanged):
+                vaultlib.exchange_file(self.file, b"one", b"two", 0o600)
+        self.assertEqual(self.file.read_bytes(), b"other 2")
+
 
 if __name__ == "__main__":
     unittest.main()

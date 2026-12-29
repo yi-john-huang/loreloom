@@ -368,6 +368,51 @@ class IngestGateTests(VaultTestCase):
             code = ingest_gate.main(list(argv))
         return code, output.getvalue()
 
+    def test_the_reviewer_of_each_kind_of_vault(self) -> None:
+        """The validator, the gate, and the lint agree about a page of a person."""
+        personal, work = "", '[tool.loreloom]\nkind = "work"\nreviewers = ["mei", "Noor B"]\n'
+        self.write("index.md", "- [[Wiki/concepts/Tea]]\n- [[Wiki/concepts/Cup]]\n")
+        self.write("Wiki/concepts/Cup.md", wiki_page("Cup", body="See [[Wiki/concepts/Tea]].\n"))
+        for settings, reviewer, status, is_valid, is_person in (
+            (personal, None, "draft", True, False), (personal, "agent", "reviewed", True, False),
+            (personal, "owner", "reviewed", True, True), (personal, "owner", "evergreen", True, True),
+            (personal, None, "evergreen", True, False), (personal, "mei", "reviewed", False, False),
+            (work, None, "draft", True, False), (work, "agent", "reviewed", True, False),
+            (work, "mei", "reviewed", True, True), (work, "Noor B", "evergreen", True, True),
+            (work, "owner", "reviewed", False, False), (work, "ada", "reviewed", False, False),
+            (work, "agent", "evergreen", False, False), (work, None, "evergreen", False, False),
+            (work, "ada", "evergreen", False, False), (work, "7", "reviewed", False, False),
+        ):
+            with self.subTest(work=bool(settings), reviewer=reviewer, status=status):
+                self.write("pyproject.toml", settings)
+                extra = f"reviewed_by: {reviewer}\n" if reviewer else ""
+                self.write("Wiki/concepts/Tea.md", wiki_page(
+                    status=status, extra=extra, body="Tea costs 5 USD.\n"))
+                code, output = self.run_validator("--mode", "daily")
+                self.assertEqual(code, 0 if is_valid else 1, output)
+                if not is_valid:
+                    self.assertIn("reviewed_by", output)
+                is_problem = status != "draft" and not is_person
+                code, output = self.run_gate("--all", "--check")
+                self.assertEqual(code, int(is_problem), output)
+                is_protected = is_person or status == "evergreen"
+                self.assertEqual("Wiki/_review/" in output, is_protected, output)
+                findings = lint_wiki.lint_findings(date(2026, 10, 12), 180)
+                self.assertEqual(bool(findings["gate"]), is_problem, findings)
+
+    def test_the_page_of_a_person_gets_one_answer(self) -> None:
+        for status, reviewer in (("evergreen", "owner"), ("reviewed", "owner"), ("evergreen", None)):
+            for body in ("Tea is green.\n", "Tea costs 5 USD.\n"):
+                with self.subTest(status=status, reviewer=reviewer, body=body):
+                    self.write("Wiki/concepts/Tea.md", wiki_page(
+                        status=status, body=body, confidence="high",
+                        extra=f"reviewed_by: {reviewer}\n" if reviewer else ""))
+                    _code, output = self.run_gate("Wiki/concepts/Tea.md")
+                    self.assertIn("only a person changes this page", output)
+                    self.assertNotIn("accept", output)
+                    if reviewer:
+                        self.assertNotIn("status: draft", output)
+
     def test_cli_reports_decisions_and_check_flags_unreviewed_acceptance(self) -> None:
         self.write("Wiki/concepts/Tea.md", wiki_page())
         self.write(

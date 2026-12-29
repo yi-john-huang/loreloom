@@ -201,12 +201,16 @@ def _one_line(value: str, label: str) -> str:
     return text
 
 
-def read_draft(path: Path, allowed: Sequence[str]) -> str:
+def _text(data: bytes) -> str:
+    """Decode a given file. Its lines can end as on Windows."""
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_draft(name: str, data: bytes, allowed: Sequence[str]) -> str:
     """Read the body of a session handoff. Every section must be there once."""
-    name = vaultlib.to_posix(path)
     try:
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as error:
+        text = _text(data)
+    except UnicodeError as error:
         raise vaultlib.ToolError(f"cannot read {name}: {error.__class__.__name__}") from None
     if text.startswith("---\n"):
         raise vaultlib.ToolError(
@@ -266,22 +270,32 @@ def _git_facts(folder: Path) -> dict[str, Any]:
 
 
 def _session_text(
-    settings: vaultlib.HandoffSettings, options: argparse.Namespace
+    chosen: registry.Selection, options: argparse.Namespace
 ) -> tuple[str, str]:
     """Return the name and the text of a new session handoff."""
     here = Path.cwd()
-    repository = vaultlib.require_repository(settings, here)
+    repository = registry.require_writer(chosen, here)
+    person = registry.require_person(chosen)
     project = repository if options.project is None else options.project
+    config, own = registry.vault_config(chosen.checkout), registry.identity(here)
+    if config.kind == "work" and own.is_remote:
+        repository = own.text  # Two repositories of a company can have the same short name.
+    component = registry.caller_component(config, here)
     require_name(project, "project")
     title = _one_line(options.title, "title")
     agent = _one_line(options.agent, "agent")
-    body = read_draft(options.draft, options.allow_pattern)
+    data = registry.read_path(chosen, options.draft, "--from")
+    body = read_draft(vaultlib.to_posix(options.draft), data, options.allow_pattern)
     now = _now()
     fields = {
         "type": "handoff", "kind": "session", "title": title, "agent": agent,
         "status": "open", "created": _moment(now), "updated": _moment(now),
         "project": project, "repository": repository, **_git_facts(here),
     }
+    if person:
+        fields["person"] = person
+    if component:
+        fields |= {"product": component.product, "component": component.name}
     if options.allow_pattern:
         fields["allowed_patterns"] = sorted(set(options.allow_pattern))
     name = f"{now:%Y%m%dT%H%M%SZ}-{_slug(agent)}-{_slug(title)}.md"
@@ -290,8 +304,9 @@ def _session_text(
 
 def run_write_session(options: argparse.Namespace) -> int:
     with publish.nothing_saved():
-        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-        name, text = _session_text(settings, options)
+        chosen = registry.select(Path.cwd(), options.vault, write=True)
+        settings = chosen.settings()
+        name, text = _session_text(chosen, options)
     with publish.opened(settings) as engine:
         with publish.nothing_saved():
             save_new(engine, name, text)
@@ -304,6 +319,13 @@ def _publish_session(engine: publish.Engine, name: str, verb: str) -> int:
     outcome = engine.publish([name], f"{verb} handoff {path.stem}")
     print(_report(outcome, engine.settings, "session"))
     return vaultlib.EXIT_OK
+
+
+def require_path(chosen: registry.Selection, given: str) -> None:
+    """Refuse the path of a handoff in another vault."""
+    path = Path(given)
+    base = chosen.home if path.parts[:1] == (FOLDER,) else Path.cwd()
+    registry.require_path(chosen, base / path, "the path of the handoff")
 
 
 def name_of(settings: vaultlib.HandoffSettings, given: str) -> str:
@@ -433,7 +455,9 @@ def change(
         raise changed
 
 
-def compare(metadata: dict[str, Any], folder: Path) -> tuple[str, list[str]]:
+def compare(
+    metadata: dict[str, Any], folder: Path, config: registry.VaultConfig
+) -> tuple[str, list[str]]:
     """Compare the recorded Git facts with the repository of a folder."""
     recorded = [str(metadata.get(name, "-")) for name in ("repository", "branch", "commit")]
     repository = vaultlib.repository_name(folder)
@@ -442,11 +466,14 @@ def compare(metadata: dict[str, Any], folder: Path) -> tuple[str, list[str]]:
     else:
         branch = vaultlib.run_git(folder, "symbolic-ref", "--quiet", "--short", "HEAD")
         commit = vaultlib.run_git(folder, "rev-parse", "--verify", "--quiet", "HEAD")
+        if "/" in recorded[0]:  # A work vault records the full name.
+            repository = registry.identity(folder).text
         current = [
             repository, branch.stdout.strip() or "detached", commit.stdout.strip() or "-",
         ]
     same = (
-        recorded[0].casefold() == current[0].casefold(),
+        recorded[0].casefold() == current[0].casefold()
+        or repository is not None and registry.is_other_address(config, recorded[0], folder),
         recorded[1] == current[1],
         len(recorded[2]) >= 7 and current[2].startswith(recorded[2]),
     )
@@ -465,7 +492,9 @@ def compare(metadata: dict[str, Any], folder: Path) -> tuple[str, list[str]]:
     return verdict, lines
 
 
-def _check_pickup(settings: vaultlib.HandoffSettings, given: str) -> int:
+def _check_pickup(chosen: registry.Selection, given: str) -> int:
+    settings = chosen.settings()
+    vaultlib.require_enabled(settings)
     name = name_of(settings, given)
     path = settings.vault / FOLDER / name
     place = f"{vaultlib.to_posix(settings.vault / FOLDER)}/{publish.safe_name(name)}"
@@ -476,33 +505,35 @@ def _check_pickup(settings: vaultlib.HandoffSettings, given: str) -> int:
     metadata = read(place, data)
     if metadata.get("kind") != "session":
         raise vaultlib.ToolError(f"{place} is not a session handoff")
-    verdict, lines = compare(metadata, Path.cwd())
+    verdict, lines = compare(metadata, Path.cwd(), registry.vault_config(chosen.checkout))
     print("\n".join([verdict, *lines]))
     return vaultlib.EXIT_OK
 
 
 def run_pickup(options: argparse.Namespace) -> int:
     if options.check:
-        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-        vaultlib.require_enabled(settings)
-        return _check_pickup(settings, options.path)
+        chosen = registry.select(Path.cwd(), options.vault)
+        require_path(chosen, options.path)
+        return _check_pickup(chosen, options.path)
     with publish.nothing_saved():
         agent = _one_line(options.by, "name of the agent")
-    return _change_session(options.path, "Pick up", "open", {
+    return _change_session(options, "Pick up", "open", {
         "status": "picked-up", "updated": _moment(_now()), "picked_up_by": agent})
 
 
 def _change_session(
-    given: str, verb: str, status: str, updates: dict[str, str], extra: str = ""
+    options: argparse.Namespace, verb: str, status: str, updates: dict[str, str], extra: str = ""
 ) -> int:
     """Move a session handoff from `status` to the next one, and publish it."""
     with publish.nothing_saved():
-        settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
-        vaultlib.require_repository(settings, Path.cwd())
+        chosen = registry.select(Path.cwd(), options.vault, write=True)
+        settings = chosen.settings()
+        registry.require_writer(chosen, Path.cwd())
+        require_path(chosen, options.path)
     with publish.opened(settings) as engine:
         with publish.nothing_saved():
             plan, _reason = _plan_newer(engine)
-            name = name_of(settings, given)
+            name = name_of(settings, options.path)
             change(engine, plan, name, updates, extra, kind="session", status=status)
         return _publish_session(engine, name, verb)
 
@@ -518,7 +549,7 @@ def run_close(options: argparse.Namespace) -> int:
     with publish.nothing_saved():
         links = [f"- {_wiki_link(page)}" for page in options.promoted] or ["- None"]
     return _change_session(
-        options.path, "Close", "picked-up", {"status": "closed", "updated": _moment(_now())},
+        options, "Close", "picked-up", {"status": "closed", "updated": _moment(_now())},
         "\n## Promoted\n\n" + "\n".join(links) + "\n")
 
 
@@ -528,12 +559,11 @@ def _plain_line(value: Any) -> str | None:
     return re.sub(r"\A(?=#)", r"\\", text) if text else None
 
 
-def read_state(path: Path, allowed: Sequence[str]) -> dict[str, Any]:
+def read_state(name: str, content: bytes, allowed: Sequence[str]) -> dict[str, Any]:
     """Read what a bot run reports. Every key must be there, with the right type."""
-    name = vaultlib.to_posix(path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError) as error:
+        data = json.loads(_text(content))
+    except UnicodeError as error:
         raise vaultlib.ToolError(f"cannot read {name}: {error.__class__.__name__}") from None
     except ValueError:
         raise vaultlib.ToolError(f"{name} is not valid JSON") from None
@@ -631,10 +661,14 @@ def _name_missing(engine: publish.Engine, bot: str) -> None:
 
 
 def _run_files(engine: publish.Engine, bot: str, run_id: str) -> list[Path]:
-    """Return the two places of the run state. Every worktree finds the first one."""
+    """Return the two places of the run state. Every worktree finds the first one.
+
+    A place that a link leads out of this vault is not used: it can be another vault.
+    """
+    common, vault = engine.store.parent, engine.settings.vault
     return [
-        folder / bot / f"{run_id}.json"
-        for folder in (engine.store / "runs", engine.settings.vault / RUNS_FOLDER)]
+        path for top, folder in ((common, engine.store / "runs"), (vault, vault / RUNS_FOLDER))
+        if (path := folder / bot / f"{run_id}.json").resolve().is_relative_to(top.resolve())]
 
 
 def read_run(engine: publish.Engine, bot: str, run_id: str) -> dict[str, Any]:
@@ -708,7 +742,7 @@ def _require_bot_run(
 
 def write_run(
     engine: publish.Engine, bot: vaultlib.BotSettings,
-    options: argparse.Namespace, run: dict[str, Any],
+    options: argparse.Namespace, run: dict[str, Any], report: bytes | vaultlib.ToolError,
 ) -> str:
     """Write the handoff of one bot run from its state file. Return its name."""
     # An ended run stays ended, also when the state file is wrong.
@@ -725,7 +759,9 @@ def write_run(
         raise vaultlib.ToolError(
             "the vault has no origin/master; pass the commit of the run with --vault-commit"
         )
-    state = read_state(options.state, options.allow_pattern)
+    if isinstance(report, vaultlib.ToolError):
+        raise report
+    state = read_state(vaultlib.to_posix(options.state), report, options.allow_pattern)
     if run["reason"]:
         state["summary"] += f"\n\nNote: {NO_PRIOR_STATE}: {run['reason']}."
     now = _now()
@@ -744,7 +780,7 @@ def write_run(
 
 
 def run_start(options: argparse.Namespace) -> int:
-    settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+    settings = registry.select(Path.cwd(), options.vault, bot=True).settings()
     bot = _require_bot_run(settings, options).name
     with publish.opened(settings, lambda: set_up(settings)) as engine:
         return _start(engine, bot, options.run_id)
@@ -860,16 +896,28 @@ def close_runs(engine: publish.Engine, bot: str, run_id: str, printed: list[str]
             _change_run(engine, name, is_held, {"status": "closed", "updated": _moment(_now())})
 
 
+def _given_report(chosen: registry.Selection, path: Path) -> bytes | vaultlib.ToolError:
+    """Read the state file. When that fails, other problems of the run come first."""
+    try:
+        return registry.read_path(chosen, path, "--state")
+    except vaultlib.ToolError as error:
+        if error.code == vaultlib.EXIT_REFUSED:
+            raise
+        return error
+
+
 def run_end(options: argparse.Namespace) -> int:
     """Print one result line, which the bot copies to its pull request."""
     try:
         with publish.nothing_saved():
-            settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+            chosen = registry.select(Path.cwd(), options.vault, bot=True)
+            report = _given_report(chosen, options.state)
+            settings = chosen.settings()
             bot = _require_bot_run(settings, options)
         with publish.opened(settings) as engine:
             run = read_run(engine, bot.name, options.run_id)
             with publish.nothing_saved():
-                name = write_run(engine, bot, options, run)
+                name = write_run(engine, bot, options, run, report)
             # The new handoff exists now. Before this point the old ones stay picked up.
             close_runs(engine, bot.name, options.run_id, run["printed"])
             outcome = engine.publish([name], f"Add handoff {Path(name).stem}")
@@ -884,8 +932,8 @@ def run_end(options: argparse.Namespace) -> int:
     return vaultlib.EXIT_OK
 
 
-def run_setup(_options: argparse.Namespace) -> int:
-    settings = vaultlib.handoff_settings(vaultlib.resolve_vault().path)
+def run_setup(options: argparse.Namespace) -> int:
+    settings = registry.select(Path.cwd(), options.vault).settings()
     with publish.opened(settings, lambda: set_up(settings)) as engine:
         ready = f"{vaultlib.to_posix(engine.folder)} is ready on branch {settings.branch}"
         _take_over_keep_files(engine)

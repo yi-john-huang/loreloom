@@ -4,10 +4,17 @@ This file is the main instruction file for agents that work in this vault: Claud
 
 ## 使用範圍 / Scope of use
 
-- Loreloom is a personal knowledge vault for one user.
-- It holds personal notes about life domains: learning, health, travel, food, hobbies, money, and similar subjects.
-- Do not put company data or confidential work material in it.
-- It is not a tool for multi-user collaboration. One owner makes every review decision.
+Each vault has one kind. `kind` in `pyproject.toml` says which one.
+
+| | Personal vault | Work vault |
+|---|---|---|
+| Setting | `kind = "personal"`, the default | `kind = "work"` |
+| Content | Notes about one life: learning, health, travel, food, hobbies, money | The products of one company: decisions, designs, releases, handoffs |
+| Who reviews | The owner | Each person in `reviewers` |
+
+- Company content belongs only in a work vault, and only after the company permits it. Private life content belongs only in a personal vault.
+- No secret and no personal data of another person belongs in any vault.
+- In a work vault, "the owner" in this guide means the team member who directs the session. Changes reach `master` through a pull request that another person approves. [docs/WORK_VAULT.md](docs/WORK_VAULT.md) explains the setup.
 - This phase has no vector database and no RAG. Agents find pages with a local ranked search (`recall`), wikilinks, and file search.
 - Strict mode is optional. Use it when a vault needs high governance: signed review, Asset hashes, and claim checks.
 
@@ -67,7 +74,7 @@ updated: YYYY-MM-DD
 
 - `type` matches the folder: `sources/` holds `source`, `entities/` holds `entity`, `concepts/` holds `concept`, and `synthesis/` holds `synthesis`.
 - `sources` holds wikilinks to `Sources/`, `Daily/`, `Assets/`, or `Handoffs/` (with the full path), or an absolute HTTP(S) URL. A synthesis page may also cite Wiki pages.
-- Optional fields: `reviewed_by: agent|owner`, `contradicts` (a list), `tags`, `aliases`, and `agent`.
+- Optional fields: `reviewed_by` (`agent` or `owner`; in a work vault, `agent` or a name in `reviewers`), `product`, `component`, `stage`, `contradicts` (a list), `tags`, `aliases`, and `agent`.
 
 ## Rules for every action
 
@@ -93,7 +100,7 @@ A page gets `status: reviewed` directly, with `reviewed_by: agent`, when all thr
 In every other case the page does not get `status: reviewed`. Do one of these, and record the page in `log.md` with a `Needs review:` line that gives the reason:
 
 - keep the page in its section with `status: draft`; or
-- put the page in `Wiki/_review/` with `status: draft`. Use this for a proposed change to a page that has `status: evergreen` or `reviewed_by: owner`, because an agent never edits those pages.
+- put the page in `Wiki/_review/` with `status: draft`. Use this for a proposed change to a page that has `status: evergreen` or a person in `reviewed_by`, because an agent never edits those pages.
 
 Run the gate to apply the rule the same way every time:
 
@@ -103,7 +110,7 @@ uv run --locked python scripts/ingest_gate.py "Wiki/concepts/My concept.md"
 
 The gate prints `accept` or `review` with the reasons. It also requires at least one source. The gate is a floor. Send a page to review yourself when you see a quantity written in words or a conflict that the gate did not detect.
 
-Only the owner sets `status: evergreen` or `reviewed_by: owner`.
+Only a person sets `status: evergreen` or writes their name in `reviewed_by`: the owner of a personal vault, or a listed reviewer of a work vault.
 
 ## Query answers
 

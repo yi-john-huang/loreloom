@@ -52,7 +52,7 @@ class SessionHookTests(unittest.TestCase):
 
     def run_hook(
         self, payload: object, *, script: Path = SCRIPTS / "session_hook.py",
-        options: tuple[str, ...] = (), cwd: Path | None = None, **extra: str,
+        options: tuple[str, ...] = (), words: tuple[str, ...] = (), cwd: Path | None = None, **extra: str,
     ) -> str:
         """Run the hook as an agent does. It must always exit with 0."""
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
@@ -61,7 +61,7 @@ class SessionHookTests(unittest.TestCase):
             if not name.startswith(("LORELOOM_", "GIT_"))
         }
         result = subprocess.run(
-            [sys.executable, *options, str(script)], input=data, capture_output=True,
+            [sys.executable, *options, str(script), *words], input=data, capture_output=True,
             cwd=cwd or self.root, check=False, timeout=30, env=kept | {
                 "LORELOOM_VAULT": str(self.vault),
                 "LORELOOM_CONFIG_DIR": str(self.root / "config"),
@@ -132,9 +132,25 @@ class SessionHookTests(unittest.TestCase):
         output = self.run_hook({"cwd": str(self.vault)}, LORELOOM_VAULT="")
         self.assertIn("project notes", self.context(output))
 
+    def test_only_an_agent_of_the_vault_gets_the_brief(self) -> None:
+        loreloom = SCRIPTS / "loreloom.py"
+        for agents, answered in (
+            (None, {"claude-code", "codex", ""}), ('["codex"]', {"codex"}),
+            ('["codex", "claude-code", "antigravity"]', {"claude-code", "codex", ""}),
+        ):
+            settings = f"[tool.loreloom]\nagents = {agents}\n" if agents else "[tool.loreloom]\n"
+            write(self.vault, "pyproject.toml", settings + HANDOFF_CONFIG)
+            for agent in ("claude-code", "codex", ""):
+                with self.subTest(agents=agents, agent=agent):
+                    words = ("session-hook", "--agent", agent) if agent else ("session-hook",)
+                    output = self.run_hook({"cwd": str(self.app)}, script=loreloom, words=words)
+                    self.assertEqual(bool(output), agent in answered)
+            with self.subTest(agents=agents, agent="the present hook"):
+                self.assertEqual(bool(self.run_hook({"cwd": str(self.app)})), "" in answered)
+
     def with_recall(self, code: str) -> Path:
         """Return a hook that runs this code in place of recall."""
-        for name in ("session_hook.py", "vaultlib.py"):
+        for name in ("session_hook.py", "vaultlib.py", "registry.py"):
             write(self.root, f"slow/{name}", (SCRIPTS / name).read_text(encoding="utf-8"))
         write(self.root, "slow/loreloom.py", code)
         return self.root / "slow" / "session_hook.py"
@@ -157,6 +173,16 @@ class SessionHookTests(unittest.TestCase):
             while any(is_running(int(pid)) for pid in pids) and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertEqual([pid for pid in pids if is_running(int(pid))], [])
+
+    @unittest.skipIf(os.name == "nt", "uses a shell script in place of Git")
+    def test_a_slow_git_is_stopped_too(self) -> None:
+        tool = write(self.root, "bin/git", "#!/bin/sh\nsleep 20\n")
+        tool.chmod(0o755)
+        start = time.monotonic()
+        output = self.run_hook({"cwd": str(self.app)},
+                               PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
+        self.assertEqual(output, "")  # Nobody knows yet if the vault lists this repository.
+        self.assertLess(time.monotonic() - start, 4)
 
 
 if __name__ == "__main__":

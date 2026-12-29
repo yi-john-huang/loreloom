@@ -17,17 +17,25 @@ if str(SCRIPT_DIR) not in sys.path:
 import handoff  # noqa: E402
 import install_agents  # noqa: E402
 import recall  # noqa: E402
+import session_hook  # noqa: E402
 import sync  # noqa: E402
 import vaultlib  # noqa: E402
+import vaults  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="loreloom", description=__doc__)
+    parser.add_argument(
+        "--vault", metavar="NAME",
+        help="a name in `loreloom vaults`, or the folder of a vault; it cannot replace the "
+        "vault that the calling folder belongs to")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     recall.add_commands(commands)
     handoff.add_commands(commands)
     sync.add_commands(commands)
+    vaults.add_commands(commands)
     install_agents.add_commands(commands)
+    session_hook.add_commands(commands)
     return parser
 
 

@@ -17,6 +17,7 @@ written in words or a conflict that this script cannot detect.
 from __future__ import annotations
 
 import argparse
+import importlib
 import re
 import sys
 from pathlib import Path
@@ -32,6 +33,7 @@ except ImportError as exc:
     )
     raise SystemExit(2) from exc
 
+registry = importlib.import_module(f"{__package__}.registry" if __package__ else "registry")
 
 ROOT = Path(__file__).resolve().parent.parent
 WIKI_ROOT = "Wiki"
@@ -140,7 +142,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "exit 1 when a page is already reviewed or evergreen, fails the "
-            "rule, and is not marked reviewed_by: owner"
+            "rule, and has no person in reviewed_by"
         ),
     )
     return parser.parse_args(argv)
@@ -156,6 +158,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("No Wiki pages selected. Name page paths or use --all.")
         return 0 if args.all else 2
 
+    try:
+        config = registry.vault_config(ROOT)
+    except registry.vaultlib.ToolError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return error.code
+
     violations = 0
     for path in pages:
         try:
@@ -167,6 +175,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             continue
         metadata, body = split_note(text)
         reasons = gate_reasons(metadata, body)
+        if metadata is not None and registry.is_protected(metadata, config):
+            print(f"{name}: only a person changes this page; write a proposal to Wiki/_review/")
+            if not reasons or registry.is_person(config, metadata.get("reviewed_by")):
+                continue
         if not reasons:
             print(f"{name}: accept -> status: reviewed")
             continue
@@ -176,10 +188,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (
             metadata is not None
             and metadata.get("status") in {"reviewed", "evergreen"}
-            and metadata.get("reviewed_by") != "owner"
+            and not registry.is_person(config, metadata.get("reviewed_by"))
         ):
             violations += 1
-            print("  - page is already reviewed without reviewed_by: owner")
+            person = "a listed reviewer" if config.kind == "work" else "reviewed_by: owner"
+            print(f"  - page is already reviewed without {person}")
     return 1 if args.check and violations else 0
 
 

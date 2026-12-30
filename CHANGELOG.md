@@ -55,6 +55,14 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - `loreloom log append` adds an entry to the file of its month, such as `log/2026-12.md`. `--body -` reads the text from the standard input. `loreloom log split` moves the entries of an older `log.md` there, without a changed byte. `loreloom log backlog` lists what still waits for a person.
 - `docs/STRICT_MODE.md` holds the rules of the optional strict mode, moved word for word from `AGENTS.md`.
 - A contract test limits the text that each session loads: 600 estimated tokens in a listed repository, and 5,000 in the vault.
+- Work items: one small file for each piece of work, in `Handoffs/work-items/` on the `handoffs` branch. An item has a status (`to-do`, `in-progress`, `blocked`, `done`), a product, and optional fields such as `component`, `assignee`, `tracker`, and `links`. See `docs/FRONTMATTER.md`.
+- `loreloom work add`, `set`, `list`, and `summary`. `add` and `set` check, save, and publish one item. An agent uses them through the new `work-item` skill.
+- A dashboard for people in Obsidian: `Dashboard.md`, `Work items.base`, and `Handoffs.base`. It shows a board, the open work of each product, and the handoffs. It uses only the Bases plugin of Obsidian. See `docs/DASHBOARD.md`.
+- A person moves a card or changes an item in Obsidian, and `loreloom sync` publishes it. Comments, unknown fields, and the order of the fields stay. A wrong item stops only itself, and `sync` names it with the way to correct it. A secret in one item stops the whole `sync`. An address with a suspicious field or form, such as `?key=`, stops only its item.
+- One tracker address belongs to one item. When two computers add an item with the same address, the item on the remote stays, and the other one waits for a decision of the person.
+- `handoff write session --item` connects a handoff to its work item.
+- The doctor checks that the dashboard files exist and that Bases is enabled.
+- `Templates/Work item.md` for a new item in Obsidian: a person sets the product, and `sync` sets the times. Also four synthetic items in `examples/work-items/`.
 
 ### Changed
 
@@ -131,6 +139,23 @@ The format is based on Keep a Changelog, and the project follows semantic versio
   | `test_valid_indexed_page_passes_both_modes_without_warnings`, and the validator tests that expect no warning | The page has a summary | A page without one gives a warning |
 
   Two tests list module names or folders, and now also name `wiki_files` and the folder of Antigravity. The search for instructions that read whole files now also covers `docs/`.
+
+- `loreloom sync` also publishes the work items that a person changed. It still publishes no edit of a person in a handoff. At the end, it prints the number of items of each product, the time of the last fetch and push, and how many records wait.
+- Both briefs also list the open work items, inside their present limits. `recall search` does not search work items.
+- `loreloom install` links a fourth skill, `work-item`. Run it again after the update.
+- `.obsidian/core-plugins.json` enables Bases.
+- The validator reads no handoff through a link, and reports the link. It hides a secret in each message about a record.
+- Each error, note, and problem line hides a value that looks like a secret or personal data.
+
+  These present tests have a new result:
+
+  | Test | New result | Reason |
+  |---|---|---|
+  | `test_the_frontmatter_guide_names_every_field` | One more optional handoff field | `work_item` |
+  | The list of skills in `tests/test_install.py` | It has four names | The skill `work-item` |
+  | The test of the order of the vaults in `tests/test_install.py` | The tools with work items are the newest | The newest tools serve all vaults |
+
+  The import check of recall now also names `work_items`.
 
 ### Fixed
 

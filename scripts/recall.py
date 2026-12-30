@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, NamedTuple
+from typing import Any, Iterable, NamedTuple, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -34,6 +34,8 @@ if str(SCRIPT_DIR) not in sys.path:
 import vaultlib  # noqa: E402  (it reports a missing PyYAML)
 import registry  # noqa: E402
 import yaml  # noqa: E402
+from records import hides, printable  # noqa: E402
+from records import read as read_record  # noqa: E402
 from vaultlib import one_line  # noqa: E402
 
 SEARCH_FOLDERS = (
@@ -574,7 +576,7 @@ def open_records(chosen: registry.Selection) -> tuple[list[Record], list[Problem
     if config.components:
         records = [with_component(record, config) for record in records]
     for problem in problems:
-        print(problem, file=sys.stderr)
+        print(printable(str(problem)), file=sys.stderr)
     return records, problems
 
 
@@ -585,7 +587,7 @@ def run_search(options: argparse.Namespace) -> int:
     unknown = registry.unknown_place(
         registry.vault_config(chosen.checkout), options.product, options.component)
     if unknown:
-        print(f"note: {unknown}", file=sys.stderr)
+        print(f"note: {printable(unknown)}", file=sys.stderr)
     results = spread_series(
         [
             (score, record)
@@ -674,6 +676,14 @@ def masked(text: str) -> str:
     return vaultlib.MASK if is_secret else text
 
 
+def _item_text(value: str | None, length: int) -> str:
+    """Return a value of a work item. No person can permit personal data there."""
+    text = one_line(value)
+    if hides(value or "") or hides(text):
+        return vaultlib.MASK
+    return text if len(text) <= length else text[: length - 1] + "…"
+
+
 def _shown_path(record: Record) -> str:
     return "/".join(map(masked, one_line(record.path).split("/")))
 
@@ -690,7 +700,9 @@ def _cut(value: str | None, length: int) -> str:
     return text if len(text) <= length else text[: length - 1] + "…"
 
 
-def _brief_line(record: Record) -> str:
+def _brief_line(record: Record | WorkItem) -> str:
+    if isinstance(record, WorkItem):
+        return _item_line(record, BRIEF_TITLE_LENGTH)
     title = _cut(record.title, BRIEF_TITLE_LENGTH)
     moment = record.created if record.is_handoff else record.updated
     parts = (
@@ -704,8 +716,17 @@ def _brief_line(record: Record) -> str:
     return "- " + " | ".join(parts)
 
 
+def _item_line(item: WorkItem, length: int) -> str:
+    """Render an open work item. An age of the last change shows work that nobody does."""
+    return "- " + " | ".join((
+        "/".join(_item_text(part, 200) for part in item.path.split("/")),
+        _item_text(item.title, length), _item_text(item.status, 20),
+        _item_text(item.assignee or item.updated_by, START_LABEL_LENGTH),
+        f"updated {one_line(item.updated)[:10]}"))
+
+
 def build_brief(
-    subject: str, sections: list[tuple[str, list[Record]]], invalid: int = 0,
+    subject: str, sections: Sequence[tuple[str, Sequence[Record | WorkItem]]], invalid: int = 0,
     footer: str = "",
 ) -> str:
     """Render the brief. It holds titles and dates only, never body text.
@@ -741,7 +762,9 @@ def build_brief(
     return text + omitted(0)
 
 
-def _start_line(record: Record) -> str:
+def _start_line(record: Record | WorkItem) -> str:
+    if isinstance(record, WorkItem):
+        return _item_line(record, START_TITLE_LENGTH)
     return "- " + " | ".join((
         _shown_path(record), _cut(record.title, START_TITLE_LENGTH), one_line(record.kind),
         _cut(record.person or record.agent, START_LABEL_LENGTH),
@@ -749,7 +772,7 @@ def _start_line(record: Record) -> str:
         f"written {one_line(record.created)[:10]}"))
 
 
-def build_start_brief(subject: str, records: list[Record]) -> str:
+def build_start_brief(subject: str, records: Sequence[Record | WorkItem]) -> str:
     """Render the open work for a new session, or "" when there is none.
 
     The session hook looks for the first line in a transcript, so it is always the same
@@ -781,15 +804,25 @@ def _newest_first(records: Iterable[Record], name: str) -> list[Record]:
 
 
 class OpenWork(NamedTuple):
-    """The open session handoffs for one project, newest first."""
+    """The open session handoffs and work items for one project, newest first."""
 
     own: list[Record]  # Of the calling component, or of the repository without one.
     others: list[Record]  # Of the other components of its product.
     product: str
+    own_items: list[WorkItem] = []
+    other_items: list[WorkItem] = []
+
+    def in_order(self) -> list[Record | WorkItem]:
+        return [*self.own, *self.own_items, *self.others, *self.other_items]
+
+
+# Work that somebody does now, or that waits for something. A brief shows no other item.
+OPEN_STATUSES = ("in-progress", "blocked")
 
 
 def open_work(
-    records: list[Record], config: registry.VaultConfig, project: str, folder: Path
+    records: list[Record], config: registry.VaultConfig, project: str, folder: Path,
+    items: Iterable[WorkItem] = (),
 ) -> OpenWork:
     """Find the open work for a project. The calling folder can say which component it is."""
     is_here = (vaultlib.repository_name(folder) or "").casefold() == project.casefold()
@@ -836,7 +869,12 @@ def open_work(
             own.append(record)
         elif (record.repository or "").casefold() in product_names:
             others.append(record)
-    return OpenWork(own, others, product)
+    own_items, other_items = [], []
+    for item in items if caller else ():
+        if item.status in OPEN_STATUSES and (item.product or "").casefold() == product.casefold():
+            is_own = (item.component or "").casefold() == caller.name.casefold()
+            (own_items if is_own else other_items).append(item)
+    return OpenWork(own, others, product, own_items, other_items)
 
 
 def run_brief(options: argparse.Namespace) -> int:
@@ -858,9 +896,12 @@ def run_brief(options: argparse.Namespace) -> int:
         states = bot_states(chosen.settings(), _now())
         footer = "Bots:\n" + "".join(f"- {state}\n" for state in states) if states else ""
     records, problems = open_records(chosen)
+    # A file that is no work item is not a part of a brief. The validator names it.
+    items = [] if project is None else read_work_items(chosen.home / vaultlib.HANDOFFS_FOLDER)[0]
     if options.start:
-        work = open_work(records, registry.vault_config(chosen.checkout), project, Path.cwd())
-        print(build_start_brief(project, work.own + work.others), end="")
+        work = open_work(
+            records, registry.vault_config(chosen.checkout), project, Path.cwd(), items)
+        print(build_start_brief(project, work.in_order()), end="")
         return vaultlib.EXIT_OK
     if options.owner:
         subject = "all projects"
@@ -883,12 +924,15 @@ def run_brief(options: argparse.Namespace) -> int:
     else:
         subject = f"project {one_line(project)}"
         folder = f"handoffs/projects/{project}/"
-        work = open_work(records, registry.vault_config(chosen.checkout), project, Path.cwd())
+        work = open_work(
+            records, registry.vault_config(chosen.checkout), project, Path.cwd(), items)
         pages = (record for record in records
                  if not record.is_handoff and belongs_to_project(record, project))
         sections = [
             ("Open handoffs, newest first", work.own),
+            ("Open work items, newest change first", work.own_items),
             (f"Open handoffs of the other components of {one_line(work.product)}", work.others),
+            (f"Other open work items of {one_line(work.product)}", work.other_items),
             ("Wiki pages, last updated first", _newest_first(pages, "updated")),
         ]
     invalid = sum(
@@ -959,7 +1003,7 @@ def run_bench(options: argparse.Namespace) -> int:
             place = f"rank {ranks[path]}" if path in ranks else "not found"
             columns.append(f"{one_line(path)} {place}")
             if path not in known:
-                print(f"note: no such record: {one_line(path)}", file=sys.stderr)
+                print(f"note: no such record: {printable(one_line(path))}", file=sys.stderr)
         print("\t".join(columns))
 
     total = len(questions)
@@ -983,6 +1027,82 @@ def _name(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("the name is empty")
     return value.strip()
+
+
+# --- Work items ------------------------------------------------------------------------
+
+
+class WorkItem(NamedTuple):
+    """What a list or a brief shows of one work item. A search never returns one."""
+
+    path: str
+    title: str | None
+    status: str | None
+    product: str | None
+    component: str | None
+    assignee: str | None
+    updated_by: str | None
+    created: str | None
+    updated: str | None
+    completed: str | None
+    tracker: str | None
+    summary: str | None
+    blocked_by: str | None
+    result: str | None
+
+    def shown(self) -> dict[str, str | None]:
+        """Return each value for JSON, without a secret."""
+        return {name: vaultlib.MASK if value and hides(value) else value
+                for name, value in self._asdict().items()}
+
+    def line(self) -> str:
+        """Render the item as one line. A value can only be a part of it."""
+        place = "/".join(filter(None, (self.product, self.component)))
+        parts = [(Path(self.path).stem, 120), (self.title, 120), (self.status, 20), (place, 60),
+                 (self.assignee, START_LABEL_LENGTH)]
+        if self.tracker:
+            parts.append((self.tracker, 120))
+        return " | ".join([_item_text(value, length) for value, length in parts]
+                          + [f"updated {one_line(self.updated)[:10]}"])
+
+
+def item_files(handoffs: Path) -> list[tuple[Path, bytes | None]]:
+    """Return each file in the folder of the work items, also a wrong one, and its bytes.
+
+    A folder that is a link or another repository can belong to another vault, so nobody
+    looks into it. A link, and a file that cannot be read, has None.
+    """
+    def data(path: Path) -> bytes | None:
+        try:
+            return None if path.is_symlink() else path.read_bytes()
+        except OSError:
+            return None
+
+    folder = handoffs / vaultlib.WORK_ITEMS
+    if handoffs.is_symlink() or folder.is_symlink() or os.path.lexists(folder / ".git"):
+        return []
+    return [(path, data(path)) for path in sorted(folder.rglob("*"))
+            if path.is_symlink() or not path.is_dir()]
+
+
+def read_work_items(handoffs: Path) -> tuple[list[WorkItem], list[Problem]]:
+    """Return each work item of a checkout, the newest change first."""
+    items, problems = [], []
+    folder = handoffs / vaultlib.WORK_ITEMS
+    for path, data in item_files(handoffs):
+        if path.parent != folder or path.suffix != ".md":
+            continue
+        name = f"{vaultlib.HANDOFFS_FOLDER}/{vaultlib.WORK_ITEMS}/{path.name}"
+        metadata, _body, problem = (None, "", "it is a link, or it cannot be read") if (
+            data is None) else read_record(data)
+        if metadata is None or metadata.get("type") != "work-item":
+            problems.append(Problem(name, problem or "it is not a work item"))
+            continue
+        items.append(WorkItem(name, *(
+            (_moment if field_name in ("created", "updated", "completed") else _text)(
+                metadata.get(field_name)) for field_name in WorkItem._fields[1:])))
+    items.sort(key=lambda item: (item.updated or "", item.path), reverse=True)
+    return items, problems
 
 
 def _positive(value: str) -> int:

@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Collection, Iterable, Iterator, NamedTuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -80,6 +80,7 @@ CONFLICT = "conflict"
 STILL_HERE = "a commit deletes it, but its file is still here"
 STOPPED = "a decision about it was stopped"
 SAME_RUN = "another computer already ended this run"
+DUPLICATE = "the same tracker address as "  # The name of the other item follows.
 BEFORE = "refs/loreloom/before/"
 MARK = "Refuse a commit that started earlier"
 REGULAR = ("100644", "100755")
@@ -138,7 +139,7 @@ def _without_state(data: bytes) -> bytes:
 
 
 def note(text: str) -> None:
-    print(f"note: {text}", file=sys.stderr)
+    print(f"note: {records.printable(text)}", file=sys.stderr)
 
 
 def safe_name(name: str) -> str:
@@ -395,6 +396,7 @@ class Engine:
         self._trees: dict[str, dict[str, File]] = {}
         self._moved: list[tuple[str, Path, Callable[[Path | None], bool]]] = []
         self._good: set[tuple[str, str]] = set()  # Committed versions that passed the check.
+        self._addresses: dict[str, str] = {}  # The tracker address of each blob.
         self._normal: dict[tuple[str, str], tuple[str, bytes]] = {}
         self._has_index = False  # This command holds the index lock of Git.
         self._index_lock: contextlib.AbstractContextManager | None = None
@@ -816,10 +818,9 @@ class Engine:
         found: dict[str, str | None] = {}
         files = []
         for name in names:
-            path = self.folder / name
-            if not os.path.lexists(path):
+            if not os.path.lexists(self.folder / name):
                 found[name] = None
-            elif path.is_symlink() or not path.is_file():
+            elif not self.is_own_file(name):
                 found[name] = "not a file"
             else:
                 files.append(name)
@@ -842,6 +843,13 @@ class Engine:
 
     # --- One path --------------------------------------------------------------------
 
+    def unpublished(self) -> set[str]:
+        """Return each file whose newest version here is not on the remote."""
+        there, ours = self.tree(self.remote()), self.tree(self.head())
+        common = self.tree(self._common(self.head(), self.remote()))
+        return set(self.changed_files()) | set(self._waiting()) | (
+            _difference(common, ours) & _difference(there, ours))
+
     def saved_text(self, name: str) -> str | None:
         """Return the text that a command saved and that is not published yet."""
         entry = self._saved.get(name)
@@ -851,7 +859,7 @@ class Engine:
         """Return the bytes that a file has, or that it gets when the plan is applied."""
         if plan and self.arrives(name, plan):
             return self._file_bytes(name, self._planned(name, plan))
-        return self._bytes(self.folder / name)
+        return self._bytes(self.folder / name) if self.is_own_file(name) else None
 
     def own_text(self, name: str, plan: Plan | None = None) -> bytes | None:
         """Return the version of the tool: the base that a change starts from."""
@@ -863,7 +871,7 @@ class Engine:
         return self._file_bytes(name, self.tree(self.head()).get(name))
 
     def names(self, prefix: str, plan: Plan | None = None) -> list[str]:
-        """Return each file below a folder, also one that the plan brings."""
+        """Return each file below a folder, also one that the plan brings, but no link."""
         found = {
             path.relative_to(self.folder).as_posix()
             for path in (self.folder / prefix).glob("*.md")}
@@ -938,6 +946,19 @@ class Engine:
         now = _blob_of(self.tree(self.head()), name)
         return name in self._saved and self._saved[name]["blob"] != now
 
+    def as_blob(self, name: str, data: bytes) -> bytes:
+        """Return bytes after the line end rules of Git, as a staged version has them."""
+        return self._content(_change_git(
+            self.folder, "hash-object", "-w", f"--path={name}", "--stdin", data=data))
+
+    def staged_edit(self, name: str) -> bytes | None:
+        """Return the staged version when a person made it. A staged deletion is empty."""
+        staged = _blob_of(self.index(), name)
+        if staged in (self._own_blob(name), _blob_of(self.tree(self.head()), name),
+                      *self._saved.get(name, {}).get("texts", [])):
+            return None
+        return b"" if staged in (None, "unmerged") else self._content(staged)
+
     def is_edited(self, name: str) -> bool:
         """Say if a person changed the file or its staged version."""
         known = [self._own_blob(name), _blob_of(self.tree(self.head()), name)]
@@ -963,6 +984,15 @@ class Engine:
             and "\\" not in name
             and parent.resolve() == self.folder.resolve().joinpath(*parts[:-1])
         )
+
+    def is_own_file(self, name: str) -> bool:
+        """Say if a command may read this path: a file of the checkout, and no link.
+
+        A link, also a folder on the way, can lead to another vault. So each reader of a
+        record asks this first.
+        """
+        path = self.folder / name
+        return self._is_inside(name) and not path.is_symlink() and path.is_file()
 
     @staticmethod
     def _digest(data: bytes | None) -> str | None:
@@ -1193,6 +1223,21 @@ class Engine:
             note(_reason(error))  # The file and its journal are there: the record is saved.
         return done
 
+    def save_card(self, name: str, text: str, present: bytes) -> bool:
+        """Save a file that a person edited as a text of the tool. Only sync does this.
+
+        The same staged version ends here, or the next commit would leave the record out.
+        """
+        staged = self.staged_edit(name)
+        done = self.save(name, text, expected=present, place=self.head())
+        if done and staged is not None:
+            file = self.tree(self.head()).get(name)
+            if staged == self.as_blob(name, present):
+                self._change_index(lambda _staged: {name: file})
+            else:
+                self._reset_index(name, file)
+        return done
+
     # --- Changes on the remote --------------------------------------------------------
 
     def fetch(self) -> str | None:
@@ -1250,13 +1295,14 @@ class Engine:
 
     def plan(
         self, drop: Iterable[str] = (), free: Iterable[str] = (),
-        texts: dict[str, str] | None = None,
+        texts: dict[str, str] | None = None, is_last: bool = False,
     ) -> Plan:
         """Compare the branch here, the branch on the remote, and the files, in memory.
 
         `drop` names records whose version here must not be published. `free` names held
         records whose version is now a commit that the person chose. `texts` has the chosen
-        texts of the tool. They go on top of the version of the remote.
+        texts of the tool. They go on top of the version of the remote. `is_last` is the plan
+        directly before a push: only what is in a commit now is pushed.
         """
         old, base = self.head(), self.remote()
         common = self._common(old, base)
@@ -1346,6 +1392,16 @@ class Engine:
             elif own in (now, there):
                 saved.pop(name, None)  # It is in a commit, and the remote has a newer one.
 
+        # One tracker address belongs to one item. The item that has it on the remote stays.
+        items = {name: self._committed(ours, name) for name, file in files.items()
+                 if file and records.is_item(name)}
+        items |= {name: entry["text"].encode() for name, entry in saved.items()
+                  if records.is_item(name)}
+        gone_items = {name for name, file in files.items() if file is None}
+        stays = saved.keys() - files.keys() if is_last else set()
+        for name, other in self._duplicates(items, theirs, gone_items, stays).items():
+            hold(name, f"{DUPLICATE}{other}")
+
         # The same run ended on two computers, under two names.
         ended = {
             self._run_of(name, self._committed(theirs, name))
@@ -1376,6 +1432,48 @@ class Engine:
             commits=commits,
             keeps_commits=old is not None and common == base and only_net and not has_marks,
         )
+
+    def _duplicates(
+        self, items: dict[str, bytes | None], theirs: dict[str, File], gone: set[str],
+        stays: Collection[str],
+    ) -> dict[str, str]:
+        """Return each new or changed item with the address of another item, and that item.
+
+        The items in `stays` are not published now, so they also keep their address on the
+        remote.
+        """
+        mine = {name: records.tracker_of(data or b"") for name, data in items.items()}
+        if not any(mine.values()):
+            return {}
+        there = self._trackers(theirs)
+        after = {name: address for name, address in there.items() if name not in gone} | mine
+        pairs = [*after.items(), *((name, there[name]) for name in stays if name in there)]
+        found = {}
+        for name, address in mine.items():
+            others = [other for other, one in pairs if one == address and other != name]
+            if address and others and there.get(name) != address:
+                found[name] = min(others)
+        return found
+
+    def _trackers(self, files: dict[str, File]) -> dict[str, str]:
+        """Return the tracker address of each work item in a commit, or ""."""
+        blobs = {name: file[1] for name, file in files.items()
+                 if records.is_item(name) and file[0] in REGULAR}
+        missing = sorted(set(blobs.values()) - self._addresses.keys())
+        if missing:
+            # One call for all: a vault can have a thousand items.
+            data = _need(_git(self.folder, "cat-file", "--batch",
+                              data="".join(f"{blob}\n" for blob in missing).encode()))
+            for blob in missing:
+                head, _, data = data.partition(b"\n")
+                size = int(head.rsplit(b" ", 1)[1])
+                self._addresses[blob] = records.tracker_of(data[:size])
+                data = data[size + 1:]
+        return {name: self._addresses[blob] for name, blob in blobs.items()}
+
+    def tracker_on_remote(self, name: str) -> str:
+        """Return the address that an item has on the remote, or ""."""
+        return self._trackers(self.tree(self.remote())).get(name, "")
 
     def _contains(self, name: str, entry: dict[str, Any], base: str | None) -> bool:
         """Say if a saved text is newer than each change of its record on the remote.
@@ -1869,7 +1967,7 @@ class Engine:
             text = self._saved[name]["text"].encode()
             try:
                 for data in {text, self._as_committed(name)[1]}:
-                    records.require_clean(safe_name(name), data)
+                    records.require_clean(name, data, safe_name(name))
             except vaultlib.ToolError as error:
                 problems.append(Problem(_case_of(error), str(error)))
         return in_order(problems)
@@ -1918,10 +2016,10 @@ class Engine:
         except vaultlib.ToolError as error:
             return [*found, Problem("B6", f"git cannot read {place}: {error}")]
         try:
-            records.require_clean(place, data)
+            records.require_clean(change.name, data, place)
         except vaultlib.ToolError as error:
             found.append(Problem("B4", str(error)))
-        wrong = records.problems(change.name, data) if kind == "record" else []
+        wrong = _wrong(self.settings, change.name, data) if kind == "record" else []
         if wrong:
             # The rule can repeat a wrong value, and that value can be the secret.
             rule = vaultlib.MASK if vaultlib.screen(wrong[0]) else wrong[0]
@@ -1998,8 +2096,13 @@ class Engine:
             expected = {name: self._version_of(name) for name in own}
             ready = {}
             for name in self._waiting():
+                if records.is_item(name) and self.is_edited(name):
+                    (problems if name in own else others).append(Problem("B10", (
+                        f"{safe_name(name)} also has an edit of a person, so it waits. "
+                        "`loreloom sync` publishes both")))
+                    continue
                 blob, data = self._as_committed(name)
-                wrong = records.problems(name, data) if records.kind(name) != "keep" else []
+                wrong = _wrong(self.settings, name, data)
                 if not wrong:
                     ready[name] = blob
                     continue
@@ -2023,8 +2126,10 @@ class Engine:
                 problems += stopped
                 pushed = not stopped
         for name, entry in sorted(self.held.items()):
+            is_duplicate = entry["reason"].startswith(DUPLICATE)
+            case = ("B10" if name in own else "C2") if is_duplicate else "B9"
             (problems if name in own else others).append(
-                Problem("B9", self.held_text(name, entry["reason"])))
+                Problem(case, self.held_text(name, entry["reason"])))
         return Outcome(pushed, in_order(problems), in_order(others))
 
     @staticmethod
@@ -2038,11 +2143,23 @@ class Engine:
                 f"{shown} waits for a decision: {reason}. Run `loreloom sync --keep remote "
                 f"{path}` to drop this record, or `loreloom sync --keep mine {path}` to "
                 "publish it too")
+        if reason.startswith(DUPLICATE):
+            return Engine.duplicate_text(name, reason.removeprefix(DUPLICATE)) + (
+                f". After a new address, run `loreloom sync --keep mine {path}`")
         cause = "a conflict with a newer version on the remote" if reason == CONFLICT else reason
         return (
             f"{shown} waits for a decision: {cause}. Compare {folder}/{shown} with "
             f"`git -C {folder} show {in_shell(name, 'HEAD:')}`, and then run "
             f"`loreloom sync --keep mine {path}` or `loreloom sync --keep remote {path}`")
+
+    @staticmethod
+    def duplicate_text(name: str, other: str) -> str:
+        """Name two items with one address, and the way to join them."""
+        shown = safe_name(name)
+        return (
+            f"{shown} waits, because it has {DUPLICATE}{other}. To join them, copy what is "
+            f"necessary to the other item with `loreloom work set`, and delete "
+            f"{vaultlib.HANDOFFS_FOLDER}/{shown}. Or give it another address")
 
     def _commit_records(self, blobs: dict[str, str], message: str) -> None:
         """Commit checked versions on top of HEAD. No file and no staged edit changes."""
@@ -2061,7 +2178,7 @@ class Engine:
         reason = "the remote rejected the push"
         try:
             for _ in range(vaultlib.PUSH_TRIES):
-                plan = self.plan()
+                plan = self.plan(is_last=True)
                 head, base = plan.old, plan.base
                 if not plan.keeps_commits:
                     # A held, dropped, or older version leaves the commits before the push.
@@ -2121,18 +2238,21 @@ class Engine:
         """Return the times of the last successful fetch and push."""
         return self._state["times"]
 
-    def resolve(self, mine: Iterable[str], remote: Iterable[str]) -> list[Problem]:
+    def resolve(
+        self, mine: Iterable[str], remote: Iterable[str], cards: dict[str, str] | None = None
+    ) -> list[Problem]:
         """Carry out decisions about records that wait, and take newer remote changes.
 
+        `cards` has the text of each held work item in `mine`: the file of the person.
         Return the problems that stop everything. A wrong use is an error, and nothing
         changes. The same is true when another Git command uses the index.
         """
         self._finish_move()
         with self._locked_index():
             self._secure()
-            return self._resolve(list(mine), list(remote))
+            return self._resolve(list(mine), list(remote), cards or {})
 
-    def _resolve(self, mine: list[str], remote: list[str]) -> list[Problem]:
+    def _resolve(self, mine: list[str], remote: list[str], cards: dict[str, str]) -> list[Problem]:
         head = self.head()
         theirs, ours = self.tree(self.remote()), self.tree(head)
         texts: dict[str, str] = {}  # Texts of the tool that go on top of the remote.
@@ -2164,6 +2284,9 @@ class Engine:
                 continue  # It is published without a decision.
             if entry["remote"] != there:
                 continue  # The person did not see this version. It stays held.
+            if name in cards:
+                texts[name] = cards[name]
+                continue
             text = entry["text"]
             own = None if text is None else self._blob(name, text.encode())
             if own and (now in (there, own) or self.work([name])[name] == own):
@@ -2262,11 +2385,14 @@ class Engine:
 
         self._change_index(choose)
 
-    def unshared(self) -> list[Problem]:
-        """Name each file that differs from the branch and that sync does not publish."""
+    def unshared(self, without: Iterable[str] = ()) -> list[Problem]:
+        """Name each file that differs from the branch and that sync does not publish.
+
+        `without` names records that the caller reports itself.
+        """
         found = []
         for name in self.changed_files():
-            if name in self.held or not self.is_edited(name):
+            if name in self.held or name in without or not self.is_edited(name):
                 continue
             shown, folder = safe_name(name), vaultlib.HANDOFFS_FOLDER
             back = f"`loreloom sync --keep remote {in_shell(name)}`"
@@ -2274,6 +2400,10 @@ class Engine:
                 text = f"{shown} is not a record; it is not shared"
             elif not os.path.lexists(self.folder / name):
                 text = f"{shown} is deleted here only. To get it back, run {self.way_back(name)}"
+            elif not self.is_own_file(name):
+                text = f"{shown} is a link, or its folder is one. Nobody reads it, and it is not shared"
+            elif records.is_item(name):
+                text = f"{shown} has an edit of a person that is not shared yet"
             elif self._own_blob(name) is None:
                 text = (f"no command made {shown}. When it is yours, publish it: "
                         f"`git -C {folder} add {in_shell(name, '')}`, and then `git -C {folder} commit`")
@@ -2282,6 +2412,14 @@ class Engine:
                         f"hand to share it, or run {back} to drop it")
             found.append(Problem("C1", text))
         return found
+
+
+def _wrong(settings: vaultlib.HandoffSettings, name: str, data: bytes) -> list[str]:
+    """Return each problem of a file on the branch. A work item needs the vault settings."""
+    if records.kind(name) == "keep":
+        return []
+    config = registry.vault_config(settings.vault) if records.is_item(name) else None
+    return records.problems(name, data, config=config)
 
 
 def publish_files(
@@ -2302,10 +2440,10 @@ def publish_files(
     for path in paths:
         name = vaultlib.handoff_name(folder, path)
         if name is None:
-            raise refuse(f"{vaultlib.to_posix(path)} is not a file under projects/ or bots/")
+            raise refuse(f"{vaultlib.to_posix(path)} is not a file under projects/, bots/, or {vaultlib.WORK_ITEMS}/")
         data = path.read_bytes()
-        records.require_clean(safe_name(name), data)
-        wrong = records.problems(name, data) if records.kind(name) != "keep" else []
+        records.require_clean(name, data, safe_name(name))
+        wrong = _wrong(settings, name, data)
         if wrong:
             raise refuse(f"{safe_name(name)} is not valid: {wrong[0]}")
         texts[name] = data.decode("utf-8")

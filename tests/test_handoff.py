@@ -189,7 +189,8 @@ class HandoffSchemaTests(unittest.TestCase):
         self.assertEqual(
             documented,
             set(VALID["session"]) | set(VALID["run"])
-            | {"picked_up_by", "allowed_patterns", "promoted", "product", "component", "person"},
+            | {"picked_up_by", "allowed_patterns", "promoted", "product", "component", "person",
+               "work_item"},
         )
 
 

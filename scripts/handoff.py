@@ -269,7 +269,9 @@ def read_draft(name: str, data: bytes, allowed: Sequence[str]) -> str:
     return re.sub(r"\A\s*(?:# [^\n]*\n)?\s*", "", text).rstrip() + "\n"
 
 
-def save_new(engine: publish.Engine, name: str, text: str) -> None:
+def save_new(
+    engine: publish.Engine, name: str, text: str, plan: publish.Plan | None = None
+) -> None:
     """Write a new handoff. It never replaces a file, and a refusal leaves nothing."""
     path = vaultlib.to_posix(engine.folder / name)
     vaultlib.require_clean(name, "the name of the handoff")
@@ -278,7 +280,7 @@ def save_new(engine: publish.Engine, name: str, text: str) -> None:
     if wrong:
         raise vaultlib.ToolError(f"the handoff is not valid: {wrong[0]}")
     place = engine.head()
-    if engine.exists(name) or not engine.save(name, text, expected=None, place=place):
+    if engine.exists(name) or not engine.save(name, text, expected=None, plan=plan, place=place):
         raise vaultlib.ToolError(f"{path} exists", vaultlib.EXIT_CLASH)
 
 
@@ -301,7 +303,7 @@ def _git_facts(folder: Path) -> dict[str, Any]:
 
 
 def _session_text(
-    chosen: registry.Selection, options: argparse.Namespace
+    chosen: registry.Selection, options: argparse.Namespace, item: str = ""
 ) -> tuple[str, str]:
     """Return the name and the text of a new session handoff."""
     here = Path.cwd()
@@ -327,6 +329,8 @@ def _session_text(
         fields["person"] = person
     if component:
         fields |= {"product": component.product, "component": component.name}
+    if item:
+        fields["work_item"] = f"{FOLDER}/{item}"
     if options.allow_pattern:
         fields["allowed_patterns"] = sorted(set(options.allow_pattern))
     name = f"{now:%Y%m%dT%H%M%SZ}-{_slug(agent)}-{_slug(title)}.md"
@@ -336,11 +340,21 @@ def _session_text(
 def run_write_session(options: argparse.Namespace) -> int:
     with publish.nothing_saved():
         chosen = registry.select(Path.cwd(), options.vault, write=True)
-        settings = chosen.settings()
-        name, text = _session_text(chosen, options)
+        settings, item, plan = chosen.settings(), "", None
+        if options.item is not None:
+            import work_items  # It imports this module.
+
+            registry.require_writer(chosen, Path.cwd())
+            item = work_items.item_name(chosen, settings, options.item)
+        name, text = _session_text(chosen, options, item)
     with publish.opened(settings) as engine:
         with publish.nothing_saved():
-            save_new(engine, name, text)
+            if item:
+                plan, _reason = _plan_newer(engine)
+                work_items.require_item(engine, plan, item)
+            save_new(engine, name, text, plan)
+        if item:
+            work_items.link_handoff(engine, chosen, item, f"{FOLDER}/{name}")
         size = vaultlib.estimate_tokens(text)
         if size > LONG_TOKENS:
             _note(f"this handoff has about {size:,} tokens. Above {LONG_TOKENS:,}, a reader loses "
@@ -1054,7 +1068,8 @@ def run_end(options: argparse.Namespace) -> int:
             outcome = engine.publish([name], f"Add handoff {Path(name).stem}")
             line = _report(outcome, settings, "end-run")
     except vaultlib.ToolError as error:
-        print(f"handoff: FAILED (exit {error.code}) {vaultlib.one_line(str(error))}")
+        print(f"handoff: FAILED (exit {error.code}) "
+              f"{records.printable(vaultlib.one_line(str(error)))}")
         raise
     if settings.auto_push:
         print(f"handoff: pushed {FOLDER}/{name}")
@@ -1123,6 +1138,8 @@ def add_commands(commands: Any) -> None:
         help="a file with the sections: " + ", ".join(SESSION_SECTIONS),
     )
     session.add_argument("--project", help="default: the name of the repository")
+    session.add_argument("--item", help="the id or the path of the work item that this is about; "
+                         "the item then links the handoff, and to-do becomes in-progress")
     _add_allow_pattern(session)
     session.set_defaults(run=run_write_session)
 

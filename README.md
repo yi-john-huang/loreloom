@@ -58,9 +58,10 @@ Source (file in Sources/ or Assets/, URL, pasted text, Inbox capture)
 | File answer | "file it" | The agent saves the answer as one page in `Wiki/synthesis/` and links it from related pages. |
 | Lint | "lint the wiki" | The agent reports orphan pages, broken links, stale pages, contradictions, low-confidence pages, and the review backlog. It changes nothing without approval. |
 | Handoff | "write a handoff" | The agent records the goal, the verified facts with their checks, and the next step. The file goes to a separate `handoffs` branch. |
+| Work item | "set the login page to done" | The agent changes one small record of the work and its status. You see it as a card in Obsidian. |
 | Pickup | "continue where we stopped" | The agent compares the open handoff with the repository, proposes the next step, and waits for your approval. |
 
-The full rules are in [CLAUDE.md](CLAUDE.md). The skills are in `.agents/skills/recall`, `ingest`, `query`, `file-answer`, and `lint`. Two more, `.agents/skills/handoff` and `.agents/skills/pickup`, carry work between agents. Handoffs ship turned off; [docs/HANDOFFS.md](docs/HANDOFFS.md) shows how to turn them on. A bot that runs every night follows [docs/BOT_RUNS.md](docs/BOT_RUNS.md), and `recall brief --owner` names each bot that missed a run. Agents write Wiki prose in the plain style of the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). Install it with `npx -y sdd-mcp-server@latest setup-global`.
+The full rules are in [CLAUDE.md](CLAUDE.md). The skills are in `.agents/skills/recall`, `ingest`, `query`, `file-answer`, and `lint`. Two more, `.agents/skills/handoff` and `.agents/skills/pickup`, carry work between agents. `.agents/skills/work-item` keeps the status of the work, and [`Dashboard.md`](Dashboard.md) shows it as a board in Obsidian; [docs/DASHBOARD.md](docs/DASHBOARD.md) explains both. Handoffs ship turned off; [docs/HANDOFFS.md](docs/HANDOFFS.md) shows how to turn them on. A bot that runs every night follows [docs/BOT_RUNS.md](docs/BOT_RUNS.md), and `recall brief --owner` names each bot that missed a run. Agents write Wiki prose in the plain style of the sdd-mcp [`output-clarity-ladder` skill](https://github.com/yi-john-huang/sdd-mcp/blob/master/skills/output-clarity-ladder/SKILL.md). Install it with `npx -y sdd-mcp-server@latest setup-global`.
 
 ### Lightweight flow or strict mode?
 
@@ -123,6 +124,7 @@ Strict mode adds:
 |---|---|---|
 | `CLAUDE.md` | Lightweight schema and workflow; agents read it first | Maintainers |
 | `index.md` | List of every Wiki page, for people to browse | Written by `loreloom index build` |
+| `Dashboard.md`, `*.base` | Views of the work items and the open handoffs, for people in Obsidian | Maintainers |
 | `log/`, `log.md` | Append-only history and `Needs review:` notes, one file for each month; `log.md` links them | Written by `loreloom log append` |
 | `Inbox/` | Unprocessed capture | Human + agent |
 | `Assets/` | Owner-supplied binary evidence | Human-led; agent read/bind only |
@@ -289,6 +291,7 @@ Prefer the environment variable so the committed default stays OFF. When the fea
 - [Build your personal vault (strict mode)](docs/BUILD_YOUR_VAULT.md)
 - [Getting started](docs/GETTING_STARTED.md)
 - [Set up a work vault](docs/WORK_VAULT.md)
+- [The dashboard and the work items](docs/DASHBOARD.md)
 - [Architecture and lifecycle](docs/ARCHITECTURE.md)
 - [Conventions](docs/CONVENTIONS.md)
 - [Frontmatter schemas](docs/FRONTMATTER.md)

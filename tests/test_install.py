@@ -24,7 +24,7 @@ from tests.vault_fixtures import (
 install_agents = loreloom.install_agents
 
 ROOT = Path(__file__).resolve().parent.parent
-SKILLS = ("recall", "handoff", "pickup")
+SKILLS = ("recall", "handoff", "pickup", "work-item")
 AGENTS = (".claude", ".codex")
 WINDOWS = os.name == "nt"
 # Runs the command as on a computer that does not let the user make a link.
@@ -512,9 +512,13 @@ class SeveralVaultTests(InstallCase):
         for vault in (self.vault, self.shop):
             write(vault, "pyproject.toml", '[project]\nversion = "0.1.0"\n[tool.loreloom]\n')
         first, second = sorted((self.vault, self.shop))
-        (first / "scripts/wiki_files.py").unlink()
-        self.assertEqual(install_agents._in_order(
-            [mock.Mock(path=first), mock.Mock(path=second)]), [second, first])
+        vaults = [mock.Mock(path=first), mock.Mock(path=second)]
+        self.assertEqual(install_agents._in_order(vaults), [first, second])
+        for name in ("work_items", "wiki_files"):  # From phase 3, and from phase 2.
+            (first / f"scripts/{name}.py").unlink()
+            self.assertEqual(install_agents._in_order(vaults), [second, first])
+        (second / "scripts/work_items.py").unlink()
+        self.assertEqual(install_agents._in_order(vaults), [second, first])
 
     def test_a_missing_vault_comes_last_also_without_a_version(self) -> None:
         for vault in (self.vault, self.shop):

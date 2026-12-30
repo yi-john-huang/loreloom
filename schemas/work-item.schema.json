@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/loreloom/work-item.schema.json",
+  "title": "Loreloom work item",
+  "description": "Handoffs/work-items/<id>.md. A field that is not here belongs to the person, and the tool keeps it. scripts/records.py also checks the file name, each address, and the settings of the vault.",
+  "type": "object",
+  "required": ["type", "id", "title", "status", "product", "created", "updated"],
+  "properties": {
+    "type": {"const": "work-item"},
+    "id": {"$ref": "#/$defs/name"},
+    "title": {"$ref": "#/$defs/text"},
+    "status": {"enum": ["to-do", "in-progress", "blocked", "done"]},
+    "product": {"$ref": "#/$defs/name"},
+    "component": {"$ref": "#/$defs/name"},
+    "assignee": {"$ref": "#/$defs/name"},
+    "created": {"$ref": "#/$defs/moment"},
+    "updated": {"$ref": "#/$defs/moment"},
+    "updated_by": {"$ref": "#/$defs/name"},
+    "completed": {"$ref": "#/$defs/moment"},
+    "tracker": {"$ref": "#/$defs/text"},
+    "summary": {"$ref": "#/$defs/short"},
+    "blocked_by": {"$ref": "#/$defs/text"},
+    "result": {"$ref": "#/$defs/short"},
+    "links": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "description": "an https address, or a file below Handoffs/ or Wiki/, also as a wikilink",
+        "type": "string",
+        "pattern": "^(https://\\S+|(Handoffs|Wiki)/[^\\u0000-\\u001f]+|\\[\\[(Handoffs|Wiki)/[^\\[\\]\\u0000-\\u001f]+\\]\\])$"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "blocked"}}, "required": ["status"]},
+      "then": {"required": ["blocked_by"]}
+    },
+    {
+      "if": {"properties": {"status": {"const": "done"}}, "required": ["status"]},
+      "then": {"required": ["completed", "result"]}
+    }
+  ],
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "short": {"type": "string", "minLength": 1, "maxLength": 200},
+    "name": {
+      "description": "a name that can also be a part of a file name, and that is not empty",
+      "type": "string",
+      "pattern": "^(?!\\s)(?!.*[\\s.]$)(?!(\\.[gG][iI][tT]|[gG][iI][tT]~1)$)(?!([cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM]\\d|[lL][pP][tT]\\d)(\\.|$))[^/\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "moment": {
+      "description": "a time in UTC, such as 2026-01-05T09:00:00Z",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(Z|\\+00:00)$"
+    }
+  }
+}

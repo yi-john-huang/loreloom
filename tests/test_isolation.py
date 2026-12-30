@@ -75,9 +75,10 @@ class IsolationCase(unittest.TestCase):
                 file.add(vault)
 
     def run_tool(
-        self, *words: str, cwd: Path, code: int = 0, script: str = "loreloom.py",
+        self, *words: str, cwd: Path, code: int | None = 0, script: str = "loreloom.py",
         data: str = "", **extra: str,
     ) -> str:
+        """Run a command, and return its output. With `code=None`, each code is good."""
         kept = {name: value for name, value in os.environ.items()
                 if not name.startswith(("LORELOOM_", "GIT_"))}
         result = subprocess.run(
@@ -85,7 +86,8 @@ class IsolationCase(unittest.TestCase):
             capture_output=True, encoding="utf-8", env=kept | {
                 "LORELOOM_CONFIG_DIR": str(self.config), "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_CONFIG_GLOBAL": os.devnull} | extra)
-        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        if code is not None:
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         return result.stdout + result.stderr
 
@@ -110,6 +112,10 @@ class IsolationCase(unittest.TestCase):
             "close": ("handoff", "close", "Handoffs/projects/x/1.md"),
             "setup": ("handoff", "setup"),
             "sync": ("sync",),
+            "work add": ("work", "add", "--title", "W", "--product", "x"),
+            "work set": ("work", "set", "Handoffs/work-items/1.md", "--status", "done"),
+            "work list": ("work", "list"),
+            "work summary": ("work", "summary"),
         }
 
     def files(self, *vaults: Path) -> dict[str, bytes]:
@@ -160,6 +166,20 @@ class CommandTests(IsolationCase):
         core = self.repository("core", "https://git.example.com/shop/shop-core")
         places = {"web": self.web, "api": core / "api", "jobs": core / "jobs"}
         self.register(self.garden, self.shop)
+        core.joinpath("api").mkdir()
+        for place, words, expected in (
+            (self.web, (), ("shop", "web")), (core / "api", (), ("shop", "api")),
+            (core / "api", ("--component", "jobs"), ("shop", "jobs")),
+            (core / "api", ("--product", "other"), ("other", None)),
+            (self.shop, ("--product", "shop"), ("shop", None)),
+        ):
+            with self.subTest(work_item=expected):
+                self.run_tool("work", "add", "--title", "W", *words, cwd=place)
+                (newest, *_rest) = json.loads(self.run_tool("work", "list", "--json", cwd=place))
+                self.assertEqual((newest["product"], newest["component"]), expected)
+                self.assertEqual(newest["updated_by"], "mei")
+                (self.shop / newest["path"]).unlink()
+        self.run_tool("work", "add", "--title", "W", cwd=self.shop, code=2)
         write(self.root, "outside/draft.md", DRAFT)
         search = ("recall", "search", "digest", "--product", "shop", "--status", "open", "--json")
         for place in places.values():
@@ -204,6 +224,11 @@ class CommandTests(IsolationCase):
                     "handoff", "pickup", given, "--check", cwd=folder).startswith("match"))
                 for step in (("pickup", given, "--by", "codex"), ("close", given)):
                     self.run_tool("handoff", *step, cwd=folder)
+                item = Path(self.run_tool(*words["work add"], cwd=folder).splitlines()[0])
+                self.assertTrue(item.is_relative_to(vault), item)
+                self.run_tool("work", "set", str(item), "--status", "in-progress", cwd=folder)
+                self.assertIn(item.stem, self.run_tool(*words["work list"], cwd=folder))
+                self.assertIn("1 in-progress", self.run_tool(*words["work summary"], cwd=folder))
                 self.assertIn("status: closed", path.read_text(encoding="utf-8"))
                 self.assertEqual(self.files(other), before)
 
@@ -481,6 +506,10 @@ class PathTests(IsolationCase):
                         "pickup": ("handoff", "pickup", given, "--by", "codex"),
                         "close": ("handoff", "close", given),
                         "sync": ("sync", "--keep", "mine", given),
+                        "work set": ("work", "set", given, "--status", "done"),
+                        "work add": ("work", "add", "--title", "T", "--product", "x", "--body", given),
+                        "item": ("handoff", "write", "session", "--agent", "codex", "--title", "T",
+                                 "--from", str(target), "--item", given),
                     }
                     for command, words in commands.items():
                         with self.subTest(own=own.name, place=name, given=given, command=command):
@@ -496,6 +525,65 @@ class PathTests(IsolationCase):
                         self.assertNotIn("secret", shown)
                 self.assertEqual(self.files(), before)
                 link.unlink()
+
+    def test_a_work_item_that_is_a_link_to_the_other_vault(self) -> None:
+        self.register(self.garden, self.shop)
+        ids = {}
+        for vault in (self.garden, self.shop):
+            address = "7" if vault == self.shop else "8"
+            shown = self.run_tool("work", "add", "--title", f"Private {vault.name}", "--product", "x",
+                                  "--tracker", f"https://tracker.example.com/{address}", cwd=vault)
+            ids[vault] = Path(shown.splitlines()[0])
+        own, other = ids[self.garden], ids[self.shop]
+        draft = write(self.garden, "draft.md", DRAFT)
+        commands = {
+            "set": ("work", "set", own.stem, "--status", "done", "--result", "x"),
+            "item": ("handoff", "write", "session", "--agent", "codex", "--title", "T",
+                     "--from", str(draft), "--item", own.stem),
+            "add": ("work", "add", "--title", "T", "--product", "x", "--tracker",
+                    "https://tracker.example.com/7"),
+            "list": ("work", "list"), "summary": ("work", "summary"), "sync": ("sync",),
+            "brief": ("recall", "brief"), "start": ("recall", "brief", "--start"),
+        }
+        with other.open("a", encoding="utf-8") as stream:
+            stream.write("Secret plan\n")
+        text = other.read_bytes()
+        for place in (own, own.parent, self.garden / "Handoffs"):
+            place.rename(self.root / "away")
+            place.symlink_to(self.shop / place.relative_to(self.garden)
+                             if place != own else other)
+            for command, words in commands.items():
+                with self.subTest(place=place.name, command=command):
+                    is_strict = command in ("set", "item") and place.name != "Handoffs"
+                    code = 3 if is_strict else 0 if place == own and command == "add" else None
+                    shown = self.run_tool(*words, cwd=self.garden, code=code)
+                    if command in ("set", "item"):
+                        self.assertIn("not saved", shown)
+                    self.assertNotIn("Private shop", shown)
+                    self.assertNotIn(other.stem, shown)
+                    self.assertTrue(place.is_symlink())
+                    self.assertEqual(other.read_bytes(), text)
+                    self.assertEqual(len(list(other.parent.glob("*.md"))), 1)
+            place.unlink()
+            (self.root / "away").rename(place)
+
+    def test_a_folder_of_work_items_that_is_a_link_to_another_place(self) -> None:
+        self.register(self.garden)
+        folder, outside = self.garden / "Handoffs/work-items", self.root / "outside/items"
+        write(outside, "SecretCard.md", "---\ntype: work-item\ntitle: Private plan\n---\n")
+        before = (outside / "SecretCard.md").read_bytes()
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.symlink_to(outside)
+        draft = write(self.garden, "draft.md", DRAFT)
+        for words in (("work", "set", "SecretCard", "--status", "in-progress"),
+                      ("handoff", "write", "session", "--agent", "codex", "--title", "T",
+                       "--from", str(draft), "--item", "SecretCard")):
+            with self.subTest(command=words[0]):
+                shown = self.run_tool(*words, cwd=self.garden, code=None)
+                self.assertNotIn("Private plan", shown)
+                if words[0] == "work":
+                    self.assertIn("not saved", shown)
+        self.assertEqual((outside / "SecretCard.md").read_bytes(), before)
 
     def write_from(self, path: Path, folder: Path, code: int) -> str:
         return self.run_tool("handoff", "write", "session", "--agent", "codex", "--title", "T",

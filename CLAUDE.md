@@ -22,7 +22,7 @@ Each vault has one kind. `kind` in `pyproject.toml` says which one.
 
 Use the lightweight flow unless the owner asks for strict mode. The agent does the work. The owner reviews exceptions only.
 
-The flow has three core actions, two helpers, and two skills for handoffs. Each one is a skill. Read the skill file and follow its steps.
+The flow has three core actions, two helpers, two skills for handoffs, and one for work items. Each one is a skill. Read the skill file and follow its steps.
 
 | Owner says | Skill file | Result |
 |---|---|---|
@@ -32,9 +32,10 @@ The flow has three core actions, two helpers, and two skills for handoffs. Each 
 | "file it", "save this answer" | `.agents/skills/file-answer/SKILL.md` | One page in `Wiki/synthesis/` |
 | "lint", "check the wiki" | `.agents/skills/lint/SKILL.md` | A health report; nothing is written |
 | "hand off", "write a handoff" | `.agents/skills/handoff/SKILL.md` | One handoff that says where the work stands |
+| "what is to do", "set this to done" | `.agents/skills/work-item/SKILL.md` | A list, or one changed work item |
 | "continue", "pick up" | `.agents/skills/pickup/SKILL.md` | The open handoff, checked; work starts after the owner approves |
 
-A bot that runs without a person follows [docs/BOT_RUNS.md](docs/BOT_RUNS.md). The owner turns handoffs on in `pyproject.toml`; [docs/HANDOFFS.md](docs/HANDOFFS.md) shows how. `loreloom sync` shares handoffs that wait and takes newer ones.
+A bot that runs without a person follows [docs/BOT_RUNS.md](docs/BOT_RUNS.md). The owner turns handoffs on in `pyproject.toml`; [docs/HANDOFFS.md](docs/HANDOFFS.md) shows how. `loreloom sync` shares what waits and takes newer records, and `loreloom work` changes work items. People see them in [Dashboard.md](Dashboard.md); [docs/DASHBOARD.md](docs/DASHBOARD.md) explains it.
 
 ## Layout
 
@@ -51,7 +52,8 @@ Wiki/
   synthesis/       comparisons, overviews, filed query answers
   _review/         optional queue of pages that wait for the owner
 Knowledge/         optional legacy layer; strict mode still uses it
-Handoffs/          checkout of the handoffs branch; only the handoff tool writes here
+Handoffs/          checkout of the handoffs branch; agents change it only with the tools
+Dashboard.md       board of the work items, for people in Obsidian
 ```
 
 The Wiki folder is spelled `Wiki/`, with a capital W. Do not create a lowercase `wiki/` folder. [Wiki/README.md](Wiki/README.md) explains the reason.

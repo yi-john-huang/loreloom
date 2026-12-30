@@ -148,12 +148,19 @@ _JAPANESE = (
 )
 
 
-def make_large_vault(root: Path, count: int = 2000) -> Path:
-    """Create `count` records of about 9 KB: 9 in 10 are Wiki pages.
+def make_large_vault(root: Path, count: int = 2000, items: int = 0) -> Path:
+    """Create `count` records of about 9 KB: 9 in 10 are Wiki pages. Add small work items.
 
     The size matches a mature vault. The text is random but repeatable.
     """
     make_vault(root)
+    for number in range(items):
+        name = f"2026-item-{number:04}"
+        write(root, f"Handoffs/work-items/{name}.md", (
+            f"---\ntype: work-item\nid: {name}\ntitle: Item {number}\n"
+            f"status: {('to-do', 'in-progress')[number % 2]}\nproduct: demo\n"
+            f"created: 2026-01-01T09:00:00Z\nupdated: 2026-01-{1 + number % 28:02}T09:00:00Z\n"
+            f"---\n\n# Item {number}\n\nA short text about the work.\n"))
     random = Random(count)
     sections = ("sources", "entities", "concepts", "synthesis")
     for number in range(count):

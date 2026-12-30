@@ -7,11 +7,14 @@ import re
 import shutil
 import tempfile
 import unittest
+from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
+from xml.etree import ElementTree
 
 import yaml
 
-from scripts import doctor_vault, records, work_items
+from scripts import board_chart, doctor_vault, records, work_items
 
 from tests.vault_fixtures import make_vault, write
 
@@ -39,14 +42,20 @@ class ViewTests(unittest.TestCase):
 
     def test_the_board_has_the_four_columns_and_the_card_fields(self) -> None:
         board = self.views["Board"]
-        self.assertEqual(board["groupBy"], {"property": "note.status", "direction": "ASC"})
+        self.assertEqual(board["groupBy"], {"property": "status", "direction": "ASC"})
         self.assertEqual(board["groupOrder"], list(work_items.STATUSES))
         self.assertEqual(board["order"], [
-            f"note.{name}" for name in (
-                "title", "product", "component", "assignee", "tracker", "updated")])
+            "formula.card", "product", "component", "assignee", "tracker", "updated"])
         # A card that a person moves to Done has no date before the next sync.
         self.assertEqual(board["filters"], {
-            "or": ['status != "done"', "!completed", RECENT]})
+            "and": [f'if(status == "done" && completed, {RECENT}, true)']})
+        self.assertEqual(list(board_chart.COLUMNS), board["groupOrder"])
+        colors = self.items["formulas"]["color"]
+        for status, (_, color) in board_chart.COLUMNS.items():
+            self.assertIn(color, colors)
+            if status != "done":
+                self.assertIn(f'status == "{status}", "{color}"', colors)
+        self.assertIn("escapeHTML(if(title, title, file.name)", self.items["formulas"]["card"])
 
     def test_each_view_of_the_items(self) -> None:
         self.assertEqual(self.items["filters"], {"and": [
@@ -55,19 +64,19 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(progress["filters"], {
             "or": ['status == "in-progress"', 'status == "blocked"']})
         self.assertIn("formula.stale", progress["order"])
-        self.assertIn("note.blocked_by", progress["order"])
-        self.assertEqual(self.items["formulas"], {
-            "stale": 'if(date(updated) < now() - "7 days", "stale", "")'})
+        self.assertIn("blocked_by", progress["order"])
+        self.assertEqual(self.items["formulas"]["stale"],
+                         'if(date(updated) < now() - "7 days", "stale", "")')
         self.assertEqual(self.items["properties"]["formula.stale"], {"displayName": "Stale"})
         done = self.views["Done"]
         self.assertEqual(done["filters"], {"and": [
-            'status == "done"', {"or": ["!completed", RECENT]}]})
-        self.assertIn("note.result", done["order"])
-        self.assertEqual(done["sort"], [{"property": "note.completed", "direction": "DESC"}])
+            'status == "done"', f"if(completed, {RECENT}, true)"]})
+        self.assertIn("result", done["order"])
+        self.assertEqual(done["sort"], [{"property": "completed", "direction": "DESC"}])
         product = self.views["By product"]
-        self.assertEqual(product["groupBy"]["property"], "note.product")
+        self.assertEqual(product["groupBy"]["property"], "product")
         self.assertNotIn("filters", product)
-        self.assertIn("note.status", product["order"])
+        self.assertIn("status", product["order"])
 
     def test_an_item_with_a_wrong_status_is_in_the_repair_view(self) -> None:
         listed = ", ".join(f'"{status}"' for status in work_items.STATUSES)
@@ -77,21 +86,31 @@ class ViewTests(unittest.TestCase):
     def test_the_views_of_the_handoffs(self) -> None:
         self.assertEqual(self.handoffs["filters"], {"and": [
             'type == "handoff"', 'status != "closed"']})
-        for name, folder, group in (("Open sessions", "projects", None), ("Bot runs", "bots", "note.bot")):
+        for name, folder, group in (("Open sessions", "projects", None), ("Bot runs", "bots", "bot")):
             view = self.views[name]
             self.assertEqual(view["filters"], f'file.inFolder("Handoffs/{folder}")')
             self.assertEqual(view.get("groupBy", {}).get("property"), group)
-            self.assertIn("note.status", view["order"])
+            self.assertIn("status", view["order"])
 
     def test_each_view_names_only_known_fields(self) -> None:
         handoff = json.loads((REPOSITORY / "schemas/handoff.schema.json").read_text(encoding="utf-8"))
-        known = {"file.name", "formula.stale"} | {f"note.{name}" for name in records.ITEM_FIELDS} | {
-            f"note.{name}" for part in ("common", "session", "run")
+        known = {"file.name", "formula.stale", "formula.card"} | {*records.ITEM_FIELDS} | {
+            name for part in ("common", "session", "run")
             for name in handoff["$defs"][part]["properties"]}
         for name, view in self.views.items():
             for column in view["order"]:
                 with self.subTest(view=name, column=column):
                     self.assertIn(column, known)
+
+    def test_the_files_have_the_form_that_obsidian_writes(self) -> None:
+        """Else each person who opens a view gets a changed file in Git."""
+        for view in self.views.values():
+            columns = [*view["order"], *(sort["property"] for sort in view.get("sort", []))]
+            columns += [view["groupBy"]["property"]] if "groupBy" in view else []
+            self.assertEqual([name for name in columns if name.startswith("note.")], [])
+        for name in ("app.json", "core-plugins.json"):
+            text = (REPOSITORY / ".obsidian" / name).read_text(encoding="utf-8")
+            self.assertEqual(text, json.dumps(json.loads(text), indent=2))
 
 
 class PageTests(unittest.TestCase):
@@ -104,6 +123,8 @@ class PageTests(unittest.TestCase):
                     for view in load(name)["views"]]
         self.assertEqual(sorted(shown), sorted(expected))
         self.assertEqual(shown[0], ("Work items.base", "Board"))
+        # Only two columns fit on the page. So a link opens the board in full width.
+        self.assertIn("[Open the board in full width](Work%20items.base#Board)", self.page)
 
     def test_the_page_says_what_it_shows(self) -> None:
         for words in ("this computer", "loreloom sync", "docs/DASHBOARD.md"):
@@ -114,6 +135,60 @@ class PageTests(unittest.TestCase):
         self.assertIs(plugins["bases"], True)
         self.assertFalse((REPOSITORY / ".obsidian/community-plugins.json").exists())
         self.assertNotIn("```dataview", self.page)
+
+    def test_the_chart_uses_only_the_local_svg(self) -> None:
+        inline = yaml.safe_load(self.page.split("```base")[1].split("```")[0])
+        self.assertEqual(inline["filters"], f'file.path == "{board_chart.NAME}"')
+        self.assertEqual(inline["formulas"], {"chart": "image(file)"})
+        self.assertIn("/" + board_chart.NAME, (REPOSITORY / ".gitignore").read_text().splitlines())
+
+
+class ChartTests(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.now = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+
+    def test_chart_counts_exact_status_and_the_board_window_before_sync(self) -> None:
+        for i, fields in enumerate([
+            "status: to-do", "status: blocked", "status: in-progress", "status: done",
+            "status: done\ncompleted: 2026-11-30T12:00:01Z",
+            "status: done\ncompleted: 2026-11-30T12:00:00Z",
+            'status: done\ncompleted: "2026-11-30T19:00:00+08:00"',
+            'status: "done "', "status: [blocked]", "status: done\ncompleted: bad", "title: none",
+        ]):
+            write(self.root, f"Handoffs/work-items/{i}.md", f"---\n{fields}\n---\n")
+        write(self.root, "Handoffs/projects/x.md", "---\nstatus: blocked\n---\n")
+        self.assertEqual(board_chart.counts(self.root, self.now), {
+            "to-do": 1, "in-progress": 1, "blocked": 1, "done": 2})
+
+    def test_proportions_and_empty_columns(self) -> None:
+        for counts in [(15, 7, 4, 8), (0, 0, 0, 0), (0, 1, 0, 0)]:
+            cards = Counter(dict(zip(work_items.STATUSES, counts, strict=True)))
+            svg = ElementTree.fromstring(board_chart.render(cards, self.now))
+            angles = [float(c.get("stroke-dasharray").split()[0])
+                      for c in svg.findall(".//{*}circle[@stroke-dasharray]")]
+            self.assertEqual(len(angles), sum(bool(n) for n in counts))
+            self.assertAlmostEqual(sum(angles), 100 if sum(counts) else 0, places=5)
+            self.assertEqual([t.text for t in svg.findall(".//{*}tspan")],
+                             [f"{n / (sum(counts) or 1):.1%}" for n in counts])
+
+    def test_foreign_files_and_links_stay_untouched(self) -> None:
+        path = self.root / board_chart.NAME
+        path.write_text("owner")
+        with self.assertRaises(board_chart.vaultlib.ToolError):
+            board_chart.refresh(self.root)
+        self.assertEqual(path.read_text(), "owner")
+        dest = path.rename(self.root / "original.svg")
+        try:
+            path.symlink_to(dest)
+        except OSError:
+            self.skipTest("cannot make a symlink")
+        with self.assertRaises(board_chart.vaultlib.ToolError):
+            board_chart.refresh(self.root)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(dest.read_text(), "owner")
 
 
 class DoctorTests(unittest.TestCase):

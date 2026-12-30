@@ -16,6 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import board_chart  # noqa: E402
 import handoff  # noqa: E402
 import publish  # noqa: E402
 import records  # noqa: E402
@@ -108,7 +109,14 @@ def _report(
     for problem in problems:
         print(f"problem: {records.printable(problem.text)}")
     print(records.printable("\n".join(work_items.summary_lines(settings, engine))))
-    return results.code(problems[0].case, "sync") if problems else vaultlib.EXIT_OK
+    if problems:
+        return results.code(problems[0].case, "sync")
+    try:
+        board_chart.refresh_if_used(settings.vault)
+    except vaultlib.ToolError as error:
+        # A local display problem must not change the result of a successful sync.
+        print(records.printable(f"warning: {error}"), file=sys.stderr)
+    return vaultlib.EXIT_OK
 
 
 def add_commands(commands: Any) -> None:

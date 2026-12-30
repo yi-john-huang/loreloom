@@ -1,4 +1,5 @@
 # Obsidian per-device state
+/Loreloom board.svg
 .obsidian/workspace.json
 .obsidian/workspace-mobile.json
 .obsidian/cache/

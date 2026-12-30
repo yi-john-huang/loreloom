@@ -28,5 +28,6 @@
   "workspaces": false,
   "publish": false,
   "sync": false,
-  "webviewer": false
+  "webviewer": false,
+  "footnotes": false
 }

@@ -16,6 +16,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import handoff  # noqa: E402
 import install_agents  # noqa: E402
+import migrate_vault  # noqa: E402
 import recall  # noqa: E402
 import session_hook  # noqa: E402
 import sync  # noqa: E402
@@ -37,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     work_items.add_commands(commands)
     sync.add_commands(commands)
     wiki_files.add_commands(commands)
+    migrate_vault.add_commands(commands)
     vaults.add_commands(commands)
     install_agents.add_commands(commands)
     session_hook.add_commands(commands)

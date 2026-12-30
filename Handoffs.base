@@ -1,0 +1,52 @@
+filters:
+  and:
+    - type == "handoff"
+    - status != "closed"
+properties:
+  note.title:
+    displayName: Title
+  note.status:
+    displayName: Status
+  note.project:
+    displayName: Project
+  note.component:
+    displayName: Component
+  note.agent:
+    displayName: Agent
+  note.person:
+    displayName: Person
+  note.bot:
+    displayName: Bot
+  note.run_id:
+    displayName: Run
+  note.created:
+    displayName: Created
+views:
+  - type: table
+    name: Open sessions
+    filters: file.inFolder("Handoffs/projects")
+    order:
+      - note.title
+      - note.status
+      - note.project
+      - note.component
+      - note.agent
+      - note.person
+      - note.created
+    sort:
+      - property: note.created
+        direction: DESC
+  - type: table
+    name: Bot runs
+    filters: file.inFolder("Handoffs/bots")
+    groupBy:
+      property: note.bot
+      direction: ASC
+    order:
+      - note.title
+      - note.status
+      - note.run_id
+      - note.created
+    sort:
+      - property: note.created
+        direction: DESC

@@ -799,26 +799,59 @@ def handoff_paths() -> list[Path] | None:
     folder = ROOT / vaultlib.HANDOFFS_FOLDER
     if not folder.is_dir():
         return None
+    if folder.is_symlink():
+        return []  # It can lead to another vault. The commands refuse it.
     return sorted(
-        path for name in records.HANDOFF_FOLDERS for path in (folder / name).rglob("*.md"))
+        path for name in (*records.HANDOFF_FOLDERS, records.ITEM_FOLDER)
+        if not (folder / name).is_symlink()
+        for path in (folder / name).rglob("*.md"))
 
 
 def handoff_errors() -> list[str]:
-    """Check each handoff against its schema and its folder."""
+    """Check each handoff and each work item against its schema and its folder."""
     errors: list[str] = []
+    try:
+        config = registry.vault_config(ROOT)
+    except vaultlib.ToolError as error:
+        return [str(error)]
     for path in handoff_paths() or []:
         name = relative(path)
+        shown = vaultlib.MASK if records.hides(name) else vaultlib.one_line(name)
+        if path.is_symlink():
+            errors.append(f"{shown}: a record must not be a link")
+            continue
         try:
             data = path.read_bytes()
         except OSError as error:
-            errors.append(f"{vaultlib.one_line(name)}: cannot read file: {error.strerror}")
+            errors.append(f"{shown}: cannot read file: {error.strerror}")
             continue
         try:
-            found = records.problems(name.partition("/")[2], data, ROOT)
+            found = records.problems(name.partition("/")[2], data, ROOT, config)
         except vaultlib.ToolError as error:
             return [str(error)]
-        errors.extend(f"{vaultlib.one_line(name)}: {problem}" for problem in found)
+        errors.extend(f"{shown}: {problem}" for problem in found)
     return errors
+
+
+def work_item_warnings() -> list[str]:
+    """Name each product and component that the settings do not have."""
+    warnings: list[str] = []
+    try:
+        config = registry.vault_config(ROOT)
+    except vaultlib.ToolError:
+        return warnings  # handoff_errors() reports it.
+    for path in handoff_paths() or []:
+        name = relative(path)
+        if records.is_item(name.partition("/")[2]) and not path.is_symlink():
+            metadata = vaultlib.load_frontmatter(path)[0] or {}
+            place = [metadata.get(key) for key in ("product", "component")]
+            if all(isinstance(value, (str, type(None))) for value in place):
+                unknown = registry.unknown_place(config, *place)
+                if unknown:
+                    shown, unknown = (vaultlib.MASK if records.hides(text) else text
+                                      for text in (vaultlib.one_line(name), unknown))
+                    warnings.append(f"{shown}: {unknown}")
+    return warnings
 
 
 def safe_asset_path(raw: str) -> Path | None:
@@ -2051,6 +2084,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     jev_errors, jev_warnings = jev_sidecar_findings()
     errors.extend(jev_errors)
     errors.extend(handoff_errors())
+    warnings.extend(work_item_warnings())
     warnings.extend(jev_warnings)
 
     if errors:

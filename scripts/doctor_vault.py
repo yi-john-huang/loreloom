@@ -26,6 +26,7 @@ APPROVAL_PRIVATE_KEY_ENV = "LORELOOM_APPROVAL_PRIVATE_KEY"
 APPROVAL_PUBLIC_KEY_NAME = "approval-public-key.pem"
 APPROVAL_PUBLIC_KEY_DIGEST_NAME = "approval-public-key.sha256"
 REQUIRED_CORE_PLUGINS = {"properties", "daily-notes", "templates"}
+DASHBOARD_BASES = ("Work items.base", "Handoffs.base")
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,21 +216,36 @@ def _json_object(path: Path) -> dict[str, object] | None:
     return value if isinstance(value, dict) else None
 
 
+def _enabled_plugins(root: Path) -> set[str]:
+    """Return the core plugins that the settings of Obsidian turn on."""
+    try:
+        value = json.loads((root / ".obsidian/core-plugins.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return set()
+    if isinstance(value, dict):
+        return {key for key, is_on in value.items() if is_on is True}
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return set(value)
+    return set()
+
+
+def _dashboard_check(root: Path) -> Check:
+    """Say if Obsidian can show the dashboard. A vault does not need one."""
+    name = "dashboard"
+    if not (root / "Dashboard.md").is_file():
+        return Check("PASS", name, "this vault has no Dashboard.md")
+    missing = [base for base in DASHBOARD_BASES if not (root / base).is_file()]
+    if missing:
+        return Check("WARN", name, f"Dashboard.md needs {' and '.join(missing)}")
+    if "bases" not in _enabled_plugins(root):
+        return Check("WARN", name, "turn on the core plugin Bases in Obsidian, or the views stay empty")
+    return Check("PASS", name, "the dashboard and its views are ready")
+
+
 def _obsidian_check(root: Path) -> Check:
     app = _json_object(root / ".obsidian/app.json")
     templates = _json_object(root / ".obsidian/templates.json")
     daily = _json_object(root / ".obsidian/daily-notes.json")
-    plugins_path = root / ".obsidian/core-plugins.json"
-    try:
-        plugins_value = json.loads(plugins_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        plugins_value = None
-    if isinstance(plugins_value, dict):
-        enabled = {key for key, value in plugins_value.items() if value is True}
-    elif isinstance(plugins_value, list) and all(isinstance(item, str) for item in plugins_value):
-        enabled = set(plugins_value)
-    else:
-        enabled = set()
     valid = (
         app is not None
         and app.get("alwaysUpdateLinks") is True
@@ -242,7 +258,7 @@ def _obsidian_check(root: Path) -> Check:
         and daily.get("folder") == "Daily"
         and daily.get("format") == "YYYY-MM-DD"
         and daily.get("template") == "Templates/Daily"
-        and REQUIRED_CORE_PLUGINS <= enabled
+        and REQUIRED_CORE_PLUGINS <= _enabled_plugins(root)
     )
     if not valid:
         return Check("FAIL", "obsidian-settings", "portable app, template, daily-note, or required core-plugin settings are missing or invalid")
@@ -352,6 +368,7 @@ def core_checks(root: Path) -> list[Check]:
         _origin_check(root),
         _kind_check(root),
         _obsidian_check(root),
+        _dashboard_check(root),
         _light_layout_check(root, validator),
         _mode_check(root, validator),
         _validation_check(root, validator),

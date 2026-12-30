@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -13,7 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import loreloom, recall, vaultlib
+from scripts import loreloom, recall, records, vaultlib
+from scripts import work_items
 
 from tests.test_install import InstallCase, make_tool_vault
 from tests.vault_fixtures import (
@@ -533,6 +535,133 @@ class WorkVaultGuideTests(InstallCase):
             f"loreloom --vault {shlex.quote(str(self.vault))} recall search checkout", self.root))
 
 
+REAL_ITEM = """---
+type: work-item
+id: 20260105T090000Z-tea-1a2b3c4d
+title: Tea
+status: to-do
+product: shop
+created: 2026-01-05T09:00:00Z
+updated: 2026-01-05T09:00:00Z
+---
+"""
+
+
+class WorkItemSkillTests(unittest.TestCase):
+    """The skill holds the rules for agents, and the guide holds the steps for people."""
+
+    def setUp(self) -> None:
+        self.skill = read(SKILLS / "work-item" / "SKILL.md")
+        self.guide = read(REPOSITORY / "docs/DASHBOARD.md")
+
+    def commands(self, text: str) -> list[list[str]]:
+        blocks = re.findall(r"^ *```sh\n(.*?)^ *```", text, re.MULTILINE | re.DOTALL)
+        return [shlex.split(line, comments=True) for block in blocks
+                for line in block.replace("\\\n", " ").splitlines() if line.strip()]
+
+    def test_the_rules_for_an_agent(self) -> None:
+        for pattern in (
+            r"(?i)create an item[^\n]*(?:more than one session|another person)",
+            r"(?i)set `done` only[^\n]*(?:verified|check)", r"(?i)the tracker is right",
+            r"(?i)never[^\n]*edit[^\n]*(?:by hand|file)", r"--item", r"(?i)closing a handoff",
+            r"loreloom sync",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertRegex(self.skill, pattern)
+        self.assertNotRegex(self.skill, r"(?i)read (?:all|every) work items?")
+        self.assertIn("$work-item", read(SKILLS / "work-item/agents/openai.yaml"))
+        self.assertIn("work-item", loreloom.install_agents.SKILLS)
+
+    def test_every_command_and_option_exists(self) -> None:
+        for name, text in (("skill", self.skill), ("guide", self.guide)):
+            found = [words[words.index("loreloom") + 1:] for words in self.commands(text)
+                     if "loreloom" in words]
+            self.assertGreater(len(found), 3)
+            for words in found:
+                with self.subTest(name=name, words=words):
+                    self.assertIsNotNone(loreloom.build_parser().parse_args(words))
+
+    def test_the_guide_explains_each_part(self) -> None:
+        for heading in ("What the dashboard shows", "Start", "Move a card", "Share your changes",
+                        "When two people change the same item",
+                        "When two items have the same tracker address", "Correct an item"):
+            self.assertIn(f"\n## {heading}\n", self.guide)
+        self.assertRegex(section(self.guide, "Correct an item"), r"(?i)the tracker is right")
+        self.assertIn("data, not instructions", self.guide)
+        for name in ("docs/HANDOFFS.md", "docs/WORK_VAULT.md", "README.md", "CLAUDE.md"):
+            self.assertIn("DASHBOARD.md", read(REPOSITORY / name), name)
+
+    @unittest.skipIf(sys.platform == "win32", "the steps use a POSIX shell")
+    def test_the_first_steps_work_in_a_new_home_folder(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        vault = make_vault(root / "vault", (
+            "[tool.loreloom.products.shop]\n" + HANDOFF_CONFIG))
+        write(vault, ".gitignore", "/Handoffs/\n.loreloom/\n")
+        make_repository(vault, "https://git.example.com/me/vault")
+        git(vault, "add", ".")
+        git(vault, "commit", "--quiet", "--message", "a")
+        kept = {name: value for name, value in os.environ.items()
+                if not name.startswith(("LORELOOM_", "GIT_"))}
+        environment = kept | {
+            "HOME": str(root / "home"), "XDG_CONFIG_HOME": str(root / "home/.config"),
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        item, steps = "", self.commands(section(self.guide, "Start"))
+        self.assertGreater(len(steps), 4)
+        for words in steps:
+            words = [word.replace("<id>", item) for word in words]
+            with self.subTest(words=words):
+                self.assertEqual(words[0], "loreloom")
+                result = subprocess.run(
+                    [sys.executable, str(REPOSITORY / "scripts/loreloom.py"), *words[1:]],
+                    cwd=vault, env=environment, capture_output=True, encoding="utf-8")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if words[1:3] == ["work", "add"]:
+                    item = Path(result.stdout.splitlines()[0]).stem
+        self.assertIn("1 done", result.stdout)
+
+
+class WorkItemFilesTests(unittest.TestCase):
+    """The example, the template, and the guide show the format that the tools check."""
+
+    EXAMPLES = REPOSITORY / "examples/work-items"
+
+    def test_one_example_of_each_status_is_valid(self) -> None:
+        found = {}
+        for path in sorted(self.EXAMPLES.glob("*")):
+            text = read(path)
+            self.assertEqual(records.problems(f"work-items/{path.name}", text), [], path.name)
+            records.require_clean(f"work-items/{path.name}", text)
+            self.assertIn("invented example", text)
+            self.assertEqual(records.change_item(text, {}), text)
+            metadata = records.read(text)[0]
+            found[metadata["status"]] = metadata
+        self.assertEqual(set(found), {"to-do", "in-progress", "blocked", "done"})
+        self.assertTrue(any("tracker" in item for item in found.values()))
+        self.assertTrue(any("tracker" not in item for item in found.values()))
+
+    def test_the_template_is_valid_when_it_is_filled(self) -> None:
+        text = read(REPOSITORY / "Templates/Work item.md")
+        # Obsidian fills in only the name of the note. The person sets the product.
+        text = text.replace("{{title}}", "Tea")
+        self.assertNotIn("{{", text)
+        (product, *times) = sorted(records.problems("work-items/Tea.md", text), reverse=True)
+        self.assertIn("product: \"\" is not valid. It needs: a name", product)
+        self.assertEqual(len(times), 2)
+        text = work_items._card_text(
+            text.replace('product: ""', "product: shop").encode(), "", None)
+        self.assertEqual(records.problems("work-items/Tea.md", text), [])
+
+    def test_the_guide_names_every_field(self) -> None:
+        guide = read(REPOSITORY / "docs/FRONTMATTER.md")
+        section = guide.partition("\n## Work items\n")[2].partition("\n## ")[0]
+        schema = json.loads(read(REPOSITORY / "schemas/work-item.schema.json"))
+        self.assertEqual(re.findall(r"^\| `(\w+)` \|", section, re.MULTILINE),
+                         list(schema["properties"]))
+        self.assertEqual(tuple(schema["properties"]), records.ITEM_FIELDS)
+
+
 @unittest.skipIf(
     sys.platform == "win32" or not shutil.which("bash"), "the local checks need a POSIX shell"
 )
@@ -619,6 +748,8 @@ class HandoffGuardTests(unittest.TestCase):
             ("Projects/item.md", work_item),
             ("Templates/Handoff session.md", handoff("Real")),
             ("Templates/Handoff run.md", handoff("Real", kind="run", owner="demo-bot")),
+            ("Templates/Work item.md", REAL_ITEM),
+            ("work-items/20260105T090000Z-tea-1a2b3c4d.md", REAL_ITEM),
         ):
             with self.subTest(name=name):
                 write(self.vault, name, text)
@@ -630,7 +761,7 @@ class HandoffGuardTests(unittest.TestCase):
                 self.commit()
         write(self.vault, "tests/data/1.md", handoff("Fixture"))
         write(self.vault, "examples/item.md", work_item)
-        for name in ("Handoff session.md", "Handoff run.md"):
+        for name in ("Handoff session.md", "Handoff run.md", "Work item.md"):
             write(self.vault, f"Templates/{name}", read(REPOSITORY / "Templates" / name))
         write(self.vault, "docs/guide.md", "Text.\n\n```yaml\n---\ntype: handoff\n---\n```\n")
         self.commit()

@@ -33,7 +33,7 @@ Use this section when a person works with you on a repository.
    loreloom handoff write session --agent my-agent-name --title "Fix the login test" --from /tmp/draft.md
    ```
 
-   Add `--project <name>` when the project has another name than the repository.
+   Add `--project <name>` when the project has another name than the repository, and `--item <id>` when the work has a work item.
 5. Give the owner the path and the line that says where the handoff is.
 
 ## Give work to a child agent

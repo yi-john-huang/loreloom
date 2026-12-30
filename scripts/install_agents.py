@@ -33,7 +33,7 @@ import registry
 import vaultlib
 
 VAULT = Path(__file__).resolve().parent.parent
-SKILLS = ("recall", "handoff", "pickup")
+SKILLS = ("recall", "handoff", "pickup", "work-item")
 CODEX_HOOKS = ".codex/hooks.json"
 ANTIGRAVITY = ".gemini/config"
 # Claude Code and Codex have one table of hooks. Antigravity has one group for each program.
@@ -605,9 +605,10 @@ def _knows_vaults(vault: Path) -> bool:
         vault / "scripts" / "vaults.py").is_file()
 
 
-def _rank(vault: Path) -> tuple[tuple[int, ...], bool]:
+def _rank(vault: Path) -> tuple[tuple[int, ...], int]:
     """Return what says how new a framework is. Two states can have the same version."""
-    return _version(vault), (vault / "scripts" / "wiki_files.py").is_file()
+    later = ("wiki_files.py", "work_items.py")  # Phase 2 and phase 3 added these files.
+    return _version(vault), sum((vault / "scripts" / name).is_file() for name in later)
 
 
 def _in_order(vaults: Iterable[registry.RegisteredVault]) -> list[Path]:

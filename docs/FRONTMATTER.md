@@ -1,9 +1,10 @@
 # Frontmatter schemas
 
-Loreloom has three frontmatter contracts:
+Loreloom has four frontmatter contracts:
 
 - **Lightweight Wiki pages** under `Wiki/sources/`, `Wiki/entities/`, `Wiki/concepts/`, `Wiki/synthesis/`, and `Wiki/_review/` use six required fields. Both validator modes check them. The contract is in [`schemas/wiki-page.schema.json`](../schemas/wiki-page.schema.json).
 - **Handoffs** under `Handoffs/projects/` and `Handoffs/bots/` record the state of one coding session or one bot run. The contract is in [`schemas/handoff.schema.json`](../schemas/handoff.schema.json).
+- **Work items** under `Handoffs/work-items/` record the status of one piece of work. The contract is in [`schemas/work-item.schema.json`](../schemas/work-item.schema.json).
 - **Lifecycle notes** everywhere else use the full contract in [`schemas/frontmatter.schema.json`](../schemas/frontmatter.schema.json). Strict mode checks all of it. Daily mode checks only that `type`, `title`, and `status` exist, that `type` matches the folder, and that `created` and `updated` are dates when present. Daily mode accepts any Markdown file in `Sources/`, with or without frontmatter.
 
 ## Lightweight Wiki pages
@@ -70,6 +71,7 @@ A handoff has `kind: session` or `kind: run`. The handoff tool writes the frontm
 | `repository` | session | Repository name without the address. In a work vault, the full name, such as `git.example.com/team/repository` |
 | `product` | session, optional | Product of the calling folder. A handoff without it gets the product of its repository in a search |
 | `component` | session, optional | Component of the calling folder |
+| `work_item` | session, optional | Path of the work item that this session is about |
 | `person` | session, optional | Label of the person who directed the session. The tool writes it in a work vault |
 | `branch` | session | Git branch, or `detached` |
 | `commit` | session | Commit that was checked out, 7 to 40 hex characters |
@@ -83,6 +85,38 @@ A handoff has `kind: session` or `kind: run`. The handoff tool writes the frontm
 | `promoted` | both, optional | Wiki pages that took over lasting facts |
 
 A field of the other kind is an error. Quote names and commits, because YAML reads an unquoted `0123456` as a number.
+
+## Work items
+
+A work item is one small record of work: what must be done, its status, and its result. Its file is `Handoffs/work-items/<id>.md` on the handoffs branch, never on `master`. The contract is in [`schemas/work-item.schema.json`](../schemas/work-item.schema.json). [`examples/work-items/`](../examples/work-items/) holds one invented example of each status.
+
+| Field | Needed | Meaning |
+|---|---|---|
+| `type` | always | `work-item` |
+| `id` | always | The name of the file without `.md` |
+| `title` | always | Display name |
+| `status` | always | `to-do`, `in-progress`, `blocked`, or `done` |
+| `product` | always | The product that the work is for |
+| `component` | optional | Component of the product |
+| `assignee` | optional | The person who does the work |
+| `created` | always | UTC time, for example `2026-01-05T09:00:00Z` |
+| `updated` | always | UTC time of the last change |
+| `updated_by` | in a work vault | Label of the person whose computer made the last change |
+| `completed` | with `done` only | UTC time when the work was done |
+| `tracker` | when the vault requires it | One `https` address in the tracker, without a user name, a password, or a token |
+| `summary` | optional | One sentence of at most 200 characters |
+| `blocked_by` | with `blocked` | What the work waits for |
+| `result` | with `done` | What is true now, in at most 200 characters |
+| `links` | optional | A list of `https` addresses, or files under `Handoffs/` and `Wiki/`, as a path or a wikilink |
+
+- An optional field without a value counts as missing, because Obsidian keeps the name of a property that you clear.
+- You can add your own fields, such as `tags` or `due`. The tools keep them.
+- A secret, an e-mail address, or a phone number is refused in every field and in the text. A work item has no `allowed_patterns`.
+- An address in any text must have no field that can give access, such as `?token=`, `?key=`, or `;jsessionid=`. The name of the field decides, because a short token looks like every other word. Names of projects and issues are accepted, such as `projectKey`, `spaceKey`, and `issueKey`.
+- When only the form of an address looks like a secret, only this item waits. An address without a `/` after the host and with an `@` later is the most usual one, such as `https://tracker.example.com?owner=@mei` or `請看https://tracker.example.com找@mei`. Put a `/` or a space after the host. A label directly before an address is another one, such as `[key=SHOP](https://tracker.example.com/1)`. Put a space before the address.
+- This check knows common forms only. It does not find a short token in an address without `https://`, in an address with a space in it, or in a field that is not on its list, such as `pw`. It also does not find a password that has a `/` in it, or a token directly after a letter or a digit. So read a text before you share it.
+- `tracker = "required"` under `[tool.loreloom.work_items]` makes the tracker address necessary.
+- A product or a component that the settings do not have gives a warning.
 
 The rest of this document describes lifecycle notes. Strict mode enforces it.
 

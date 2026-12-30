@@ -94,6 +94,10 @@ loreloom handoff setup
 
 When a component repository has no `origin`, run `loreloom vaults tie shop-wiki` in that repository.
 
+## 6. See the work of the team
+
+`Dashboard.md` shows the work items of all products as a board in Obsidian. [DASHBOARD.md](DASHBOARD.md) explains it. Each change needs your label, and `loreloom sync` shares the cards that you moved. To ask for the address in your tracker for each item, write `tracker = "required"` under `[tool.loreloom.work_items]`.
+
 ## Which vault does a command use?
 
 The first rule that matches decides:

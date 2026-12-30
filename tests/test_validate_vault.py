@@ -2210,6 +2210,34 @@ class HandoffValidationTests(unittest.TestCase):
             code = validate_vault.main(["--mode", mode])
         return code, output.getvalue()
 
+    def test_a_secret_in_a_work_item_is_not_shown(self) -> None:
+        shutil.copy(REPOSITORY / "schemas/work-item.schema.json", self.repo / "schemas")
+        secret, name = "gh" + "p_" + "Ab3" * 12, "20260105T090000Z-tea-1a2b3c4d"
+        for number, text in enumerate((
+            f"product: {secret}", f"component: {secret}",
+            f"product: x\ntags: !!python/object:{secret} a",
+        )):
+            for place in (name, secret):
+                path = write(self.repo, f"Handoffs/work-items/{place}.md", (
+                    f"---\ntype: work-item\nid: {name}\ntitle: Tea\nstatus: to-do\n{text}\n"
+                    "created: 2026-01-05T09:00:00Z\nupdated: 2026-01-05T09:00:00Z\n---\n"))
+                with self.subTest(number=number, place=place[:3]):
+                    output = self.validate()[1]
+                    self.assertNotIn(secret, output)
+                    self.assertIn("[已遮罩]", output)
+                path.unlink()
+
+    @unittest.skipIf(os.name == "nt", "makes links")
+    def test_a_link_is_not_read(self) -> None:
+        other = write(self.repo.parent, "other.md", handoff("Private", status="Private plan"))
+        self.add_handoffs()
+        link = self.repo / "Handoffs/projects/demo/link.md"
+        link.symlink_to(other)
+        code, output = self.validate()
+        self.assertEqual(code, 1)
+        self.assertIn("must not be a link", output)
+        self.assertNotIn("Private", output)
+
     def test_valid_handoffs_give_no_error_and_no_warning(self) -> None:
         self.add_handoffs()
         code, output = self.validate()
@@ -2374,6 +2402,39 @@ class HandoffValidationTests(unittest.TestCase):
                     self.assertEqual(self.validate()[0], 1)
             write(self.repo, name, good)
         self.assertEqual(validate_vault.handoff_errors(), [])
+
+    def test_a_work_item_is_checked_with_the_settings_of_the_vault(self) -> None:
+        shutil.copy(REPOSITORY / "schemas/work-item.schema.json", self.repo / "schemas")
+        self.page_with("")
+        name = "Handoffs/work-items/20260105T090000Z-tea-1a2b3c4d.md"
+        text = (
+            "---\ntype: work-item\nid: 20260105T090000Z-tea-1a2b3c4d\ntitle: Tea\nstatus: to-do\n"
+            "product: shop\ncomponent: web\ncreated: 2026-01-05T09:00:00Z\n"
+            "updated: 2026-01-05T09:00:00Z\n---\n")
+        write(self.repo, name, text)
+        shop = ("[tool.loreloom.products.shop.components.web]\n"
+                'repository = "git.example.com/shop/shop-web"\n')
+        work = '[tool.loreloom]\nkind = "work"\nreviewers = ["mei"]\n'
+        tracker = '[tool.loreloom.work_items]\ntracker = "required"\n'
+        for settings, change, code, words in (
+            (shop, ("", ""), 0, ""), ("", ("", ""), 0, 'no product "shop"'),
+            (shop, ("component: web", "component: api"), 0, 'no component "api"'),
+            (shop, ("status: to-do", "status: open"), 1, "status: "),
+            (work + shop, ("", ""), 1, "updated_by: "),
+            (work + shop, ("title: ", "updated_by: mei\ntitle: "), 0, ""),
+            (tracker + shop, ("", ""), 1, "tracker: "),
+        ):
+            with self.subTest(settings=settings[:30], change=change):
+                write(self.repo, "pyproject.toml", settings)
+                write(self.repo, name, text.replace(*change, 1) if change[0] else text)
+                for mode in ("daily", "strict"):
+                    found, output = self.validate(mode)
+                    lines = [line for line in output.splitlines() if name in line]
+                    self.assertEqual(len(lines), int(bool(words)), output)
+                    self.assertIn(words, "".join(lines))
+                self.assertEqual(self.validate()[0], code, output)
+        write(self.repo, "Handoffs/work-items/shop/1.md", text)
+        self.assertIn("directly in work-items/", " ".join(validate_vault.handoff_errors()))
 
     def test_a_handoff_in_the_wrong_place_is_an_error(self) -> None:
         for name, text in {

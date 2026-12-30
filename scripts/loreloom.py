@@ -22,6 +22,7 @@ import sync  # noqa: E402
 import vaultlib  # noqa: E402
 import vaults  # noqa: E402
 import wiki_files  # noqa: E402
+import work_items  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     recall.add_commands(commands)
     handoff.add_commands(commands)
+    work_items.add_commands(commands)
     sync.add_commands(commands)
     wiki_files.add_commands(commands)
     vaults.add_commands(commands)
@@ -50,7 +52,9 @@ def main(arguments: list[str] | None = None) -> int:
     try:
         return options.run(options)
     except vaultlib.ToolError as error:
-        print(f"error: {error}", file=sys.stderr)
+        import records  # `session_hook` starts faster without it.
+
+        print(f"error: {records.printable(str(error))}", file=sys.stderr)
         return error.code
 
 

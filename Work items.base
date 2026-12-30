@@ -1,0 +1,113 @@
+filters:
+  and:
+    - file.inFolder("Handoffs/work-items")
+    - file.ext == "md"
+formulas:
+  stale: if(date(updated) < now() - "7 days", "stale", "")
+properties:
+  note.title:
+    displayName: Title
+  note.status:
+    displayName: Status
+  note.product:
+    displayName: Product
+  note.component:
+    displayName: Component
+  note.assignee:
+    displayName: Assignee
+  note.tracker:
+    displayName: Tracker
+  note.updated:
+    displayName: Updated
+  note.blocked_by:
+    displayName: Blocked by
+  note.completed:
+    displayName: Completed
+  note.result:
+    displayName: Result
+  formula.stale:
+    displayName: Stale
+views:
+  - type: kanban
+    name: Board
+    filters:
+      or:
+        - status != "done"
+        - "!completed"
+        - date(completed) > now() - "30 days"
+    groupBy:
+      property: note.status
+      direction: ASC
+    groupOrder:
+      - to-do
+      - in-progress
+      - blocked
+      - done
+    order:
+      - note.title
+      - note.product
+      - note.component
+      - note.assignee
+      - note.tracker
+      - note.updated
+    sort:
+      - property: note.updated
+        direction: DESC
+  - type: table
+    name: In progress
+    filters:
+      or:
+        - status == "in-progress"
+        - status == "blocked"
+    order:
+      - note.title
+      - note.status
+      - note.product
+      - note.component
+      - note.assignee
+      - note.blocked_by
+      - note.updated
+      - formula.stale
+    sort:
+      - property: note.updated
+        direction: ASC
+  - type: table
+    name: Done
+    filters:
+      and:
+        - status == "done"
+        - or:
+            - "!completed"
+            - date(completed) > now() - "30 days"
+    order:
+      - note.title
+      - note.product
+      - note.component
+      - note.result
+      - note.completed
+      - note.assignee
+    sort:
+      - property: note.completed
+        direction: DESC
+  - type: table
+    name: By product
+    groupBy:
+      property: note.product
+      direction: ASC
+    order:
+      - note.title
+      - note.status
+      - note.component
+      - note.assignee
+      - note.updated
+    sort:
+      - property: note.status
+        direction: ASC
+  - type: table
+    name: To repair
+    filters: '!["to-do", "in-progress", "blocked", "done"].contains(status)'
+    order:
+      - file.name
+      - note.title
+      - note.status
+      - note.updated

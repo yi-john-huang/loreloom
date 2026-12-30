@@ -212,8 +212,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any] | None, str, str | None
     body = text[match.end() :]
     try:
         metadata = yaml.load(match.group(1), Loader=_YAML_LOADER)
-    except (yaml.YAMLError, ValueError) as exc:  # ValueError: a time such as month 13.
-        return None, body, f"invalid frontmatter YAML: {first_line(exc)}"
+    # PyYAML has no own error for a time such as month 13, a wrong tag, or 400 brackets.
+    except (yaml.YAMLError, ValueError, AttributeError, TypeError, RecursionError) as exc:
+        reason = first_line(exc)  # It can repeat a value.
+        return None, body, f"invalid frontmatter YAML: {MASK if screen(reason) else reason}"
     if not isinstance(metadata, dict):
         return None, body, "frontmatter is not a mapping"
     return metadata, body, None
@@ -487,6 +489,7 @@ def require_bot(settings: HandoffSettings, name: str) -> BotSettings:
 
 HANDOFFS_FOLDER = "Handoffs"
 HANDOFF_ROOTS = ("projects", "bots")
+WORK_ITEMS = "work-items"  # Its folder, on the same branch.
 # A remote that hangs must not stop a bot for ever.
 NETWORK_SECONDS = 60
 # The hooks of the vault check master, so they do not run for the handoffs branch.
@@ -729,7 +732,7 @@ LOCK_WAIT = 0.2
 
 def _in_scope(name: str) -> bool:
     root, separator, rest = name.partition("/")
-    return root in HANDOFF_ROOTS and bool(separator and rest)
+    return root in (*HANDOFF_ROOTS, WORK_ITEMS) and bool(separator and rest)
 
 
 def handoff_name(folder: Path, path: Path) -> str | None:
@@ -766,6 +769,8 @@ def _is_shipped_example(vault: Path, name: str, text: str) -> bool:
     # A template has placeholders, so it is not valid. A record that is valid is real.
     records = importlib.import_module(f"{__package__}.records" if __package__ else "records")
     metadata = parse_frontmatter(text)[0] or {}
+    if metadata.get("type") == "work-item":
+        return bool(records.problems(f"{WORK_ITEMS}/{metadata.get('id')}.md", text))
     folder, owner = ("bots", "bot") if metadata.get("kind") == "run" else ("projects", "project")
     return bool(records.problems(f"{folder}/{metadata.get(owner)}/1.md", text))
 

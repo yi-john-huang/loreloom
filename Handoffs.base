@@ -26,27 +26,27 @@ views:
     name: Open sessions
     filters: file.inFolder("Handoffs/projects")
     order:
-      - note.title
-      - note.status
-      - note.project
-      - note.component
-      - note.agent
-      - note.person
-      - note.created
+      - title
+      - status
+      - project
+      - component
+      - agent
+      - person
+      - created
     sort:
-      - property: note.created
+      - property: created
         direction: DESC
   - type: table
     name: Bot runs
     filters: file.inFolder("Handoffs/bots")
     groupBy:
-      property: note.bot
+      property: bot
       direction: ASC
     order:
-      - note.title
-      - note.status
-      - note.run_id
-      - note.created
+      - title
+      - status
+      - run_id
+      - created
     sort:
-      - property: note.created
+      - property: created
         direction: DESC

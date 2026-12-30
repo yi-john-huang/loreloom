@@ -3,6 +3,8 @@ filters:
     - file.inFolder("Handoffs/work-items")
     - file.ext == "md"
 formulas:
+  color: if(status == "to-do", "#8994a9", if(status == "in-progress", "#438bf5", if(status == "blocked", "#ed654f", "#24ad87")))
+  card: html('<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + formula.color + '"></span> ' + escapeHTML(if(title, title, file.name).toString()))
   stale: if(date(updated) < now() - "7 days", "stale", "")
 properties:
   note.title:
@@ -31,12 +33,10 @@ views:
   - type: kanban
     name: Board
     filters:
-      or:
-        - status != "done"
-        - "!completed"
-        - date(completed) > now() - "30 days"
+      and:
+        - if(status == "done" && completed, date(completed) > now() - "30 days", true)
     groupBy:
-      property: note.status
+      property: status
       direction: ASC
     groupOrder:
       - to-do
@@ -44,14 +44,14 @@ views:
       - blocked
       - done
     order:
-      - note.title
-      - note.product
-      - note.component
-      - note.assignee
-      - note.tracker
-      - note.updated
+      - formula.card
+      - product
+      - component
+      - assignee
+      - tracker
+      - updated
     sort:
-      - property: note.updated
+      - property: updated
         direction: DESC
   - type: table
     name: In progress
@@ -60,54 +60,52 @@ views:
         - status == "in-progress"
         - status == "blocked"
     order:
-      - note.title
-      - note.status
-      - note.product
-      - note.component
-      - note.assignee
-      - note.blocked_by
-      - note.updated
+      - title
+      - status
+      - product
+      - component
+      - assignee
+      - blocked_by
+      - updated
       - formula.stale
     sort:
-      - property: note.updated
+      - property: updated
         direction: ASC
   - type: table
     name: Done
     filters:
       and:
         - status == "done"
-        - or:
-            - "!completed"
-            - date(completed) > now() - "30 days"
+        - if(completed, date(completed) > now() - "30 days", true)
     order:
-      - note.title
-      - note.product
-      - note.component
-      - note.result
-      - note.completed
-      - note.assignee
+      - title
+      - product
+      - component
+      - result
+      - completed
+      - assignee
     sort:
-      - property: note.completed
+      - property: completed
         direction: DESC
   - type: table
     name: By product
     groupBy:
-      property: note.product
+      property: product
       direction: ASC
     order:
-      - note.title
-      - note.status
-      - note.component
-      - note.assignee
-      - note.updated
+      - title
+      - status
+      - component
+      - assignee
+      - updated
     sort:
-      - property: note.status
+      - property: status
         direction: ASC
   - type: table
     name: To repair
     filters: '!["to-do", "in-progress", "blocked", "done"].contains(status)'
     order:
       - file.name
-      - note.title
-      - note.status
-      - note.updated
+      - title
+      - status
+      - updated

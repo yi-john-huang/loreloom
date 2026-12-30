@@ -243,6 +243,52 @@ class CardTests(CardCase):
         self.sync()  # A known item gets its time back.
         self.assertEqual(self.fields("work-items/Login page.md")["created"], now)
 
+    # What the button New of a column writes, in Obsidian 1.15.1.
+    NEW = ("---\ntitle:\nproduct:\ncomponent:\nassignee:\ntracker:\nupdated:\n"
+           "status: in-progress\n---\n")
+
+    def test_a_card_from_the_button_of_a_column(self) -> None:
+        path = write(self.handoffs, "work-items/Login page.md", self.NEW)
+        self.assertIn("product: ", self.sync(code=2))
+        self.assertEqual(path.read_text(encoding="utf-8"), self.NEW)
+        path.write_text(self.NEW.replace("product:", "product: shop"), encoding="utf-8")
+        self.sync()
+        fields = self.fields("work-items/Login page.md")
+        self.assertEqual(
+            [fields[name] for name in ("type", "id", "title", "status", "product")],
+            ["work-item", "Login page", "Login page", "in-progress", "shop"])
+        self.assertIn("work-items/Login page.md", self.on_branch())
+        self.sync_second()
+        self.assertEqual(self.fields("work-items/Login page.md", self.other), fields)
+
+    def test_the_title_and_the_type_of_a_person_stay(self) -> None:
+        text = self.NEW.replace("product:", "product: shop")
+        write(self.handoffs, "work-items/login.md", text.replace("title:", "title: Page one"))
+        self.sync()
+        self.assertEqual(self.fields("work-items/login.md")["title"], "Page one")
+        note = write(self.handoffs, "work-items/note.md", text.replace("title:", "type: note\ntitle:"))
+        self.assertIn("type: ", self.sync(code=2))
+        self.assertIn("type: note", note.read_text(encoding="utf-8"))
+
+    def test_a_known_card_does_not_lose_its_title_silently(self) -> None:
+        name = self.shared_item()
+        self.move(name, "title: card", "title:")
+        self.assertIn("title: ", self.sync(code=2))
+
+    def test_a_card_without_an_own_name_waits(self) -> None:
+        """Else two people publish `Untitled`, and the second one is a conflict."""
+        good = self.item("good")
+        for name in ("Untitled", "Untitled 2", "未命名", "無題のファイル 1"):
+            with self.subTest(name=name):
+                path = write(self.handoffs, f"work-items/{name}.md",
+                             self.NEW.replace("product:", "product: shop"))
+                self.assertIn("own name", self.sync(code=2))
+                self.assertNotIn(name, git(self.remote, "-c", "core.quotePath=false", "log",
+                                           "--name-only", "handoffs"))
+                path.rename(path.with_name(f"Work {name}.md"))
+                self.sync()
+        self.assertIn(good, self.on_branch())
+
     def test_two_cards_from_the_template_with_one_name(self) -> None:
         template = Path(shared.__file__).resolve().parents[1] / "Templates/Work item.md"
         name = "work-items/Release notes.md"
@@ -1345,6 +1391,28 @@ class RandomWorkTests(CardCase):
 
 
 class SummaryCountTests(CardCase):
+    def test_local_chart_and_sync_refresh(self) -> None:
+        path = self.vault / "Loreloom board.svg"
+        name = self.shared_item("private-title")
+        self.assertFalse(path.exists())
+        write(self.vault, "Dashboard.md", 'filters: file.path == "Loreloom board.svg"')
+        self.move(name, "status: to-do", "status: in-progress")
+        before = self.snapshot(self.handoffs)
+        with mock.patch.object(shared.publish, "network", side_effect=AssertionError("network")):
+            result = self.run_command_line("work", "chart")
+        self.assertEqual(result.code, 0, result)
+        self.assertEqual(before, self.snapshot(self.handoffs))
+        chart = path.read_text()
+        self.assertIn("100.0%", chart)
+        self.assertNotIn("private-title", chart)
+        self.item("another")
+        self.sync()
+        self.assertEqual(path.read_text().count("50.0%"), 2)
+        path.write_text("owner")
+        self.assertIn("warning", self.sync())
+        self.assertEqual(path.read_text(), "owner")
+
+
     def test_items_that_only_the_remote_has_do_not_wait_here(self) -> None:
         secret, name = self.shared_item("card"), None
         self.sync_second()

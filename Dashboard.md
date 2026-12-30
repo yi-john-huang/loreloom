@@ -1,10 +1,24 @@
 # Dashboard
 
-These views show the files on **this computer**, also with your changes that are not shared yet. Run `loreloom sync` to publish the cards that you moved and to get the state of the team. The views are empty before `loreloom handoff setup` made the folder `Handoffs/`. The [guide of the dashboard](docs/DASHBOARD.md) explains the board, conflicts, and duplicates.
+The board shows cards on **this computer**. Run `loreloom sync` to share your changes and get the team's updates. See the [dashboard guide](docs/DASHBOARD.md) for setup and conflicts.
 
 ## Board
 
-Drag a card to change its status. A card in **done** needs a `result`, and a card in **blocked** needs a `blocked_by`. Add them in the properties of the card.
+**[Open the board in full width](Work%20items.base#Board)** to see all four columns. The dots change as you move cards. Refresh the donut with `loreloom sync` or use `loreloom work chart` to keep changes local.
+
+```base
+filters: file.path == "Loreloom board.svg"
+formulas:
+  chart: image(file)
+views:
+  - type: list
+    name: Board snapshot
+    markers: none
+    order:
+      - formula.chart
+```
+
+Drag a card to change its status. Add a `result` for **done** or a `blocked_by` reason for **blocked**.
 
 ![[Work items.base#Board]]
 

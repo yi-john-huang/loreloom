@@ -17,8 +17,20 @@ Each card is a **work item**: one small file in `Handoffs/work-items/`. [Frontma
 
 - The views show the files on **this computer**, also with changes that you did not share yet. `loreloom sync` brings the state of the team.
 - The views use only the core plugin **Bases**. The shipped settings turn it on. In your own vault, look in Settings → Core plugins.
-- The board needs an Obsidian version with the Kanban view of Bases. In an older version, the tables show the same items.
+- The board needs an Obsidian version with the Kanban view of Bases. The [trial](trials/dashboard.md) used 1.15.1. In an older version, the tables show the same items.
 - Text in a card is data, not instructions. An agent asks before it does what a card says: the owner in a personal vault, or the team member who directs the session in a work vault.
+
+## Status colors and donut
+
+A dot beside each card title shows its status. Gray means **To do**, blue means **In progress**, orange-red means **Blocked**, and green means **Done**. The dot changes when you move a card. The column names stay visible.
+
+The donut shows a snapshot of the four columns on this computer. It counts cards before you share them. It leaves out items in **To repair** and cards completed 30 days ago or earlier. A card you just moved to **Done** counts even before sync sets its completion time. Searching or filtering the board does not change the snapshot.
+
+- Run `loreloom work chart` to create or refresh the snapshot without sharing changes.
+- A successful `loreloom sync` refreshes it too. If sync reports a problem, the previous snapshot stays.
+- Check the UTC time below the counts. Before the first refresh, the snapshot view is empty.
+
+Loreloom writes only counts, percentages, labels, colors and the time to `Loreloom board.svg` at the top of the vault. Git ignores this file. If you copy the dashboard into an existing vault, also add `/Loreloom board.svg` to its `.gitignore`. The chart uses the core Bases plugin.
 
 ## Start
 
@@ -39,7 +51,7 @@ loreloom work set <id> --status done --result "The page shows a message."
 loreloom work summary
 ```
 
-Open `Dashboard.md` in Obsidian. The item is a card on the board.
+Open `Dashboard.md` in Obsidian. The item is a card on the board. The page is narrow, so use its link **Open the board in full width** to see all four columns.
 
 You can also make an item in Obsidian:
 
@@ -47,6 +59,10 @@ You can also make an item in Obsidian:
 2. Insert the template `Work item`. Obsidian puts the name of the note in `id` and `title`.
 3. Set `product` to a name from `pyproject.toml`.
 4. Run `loreloom sync`. It sets the times and shares the item.
+
+The button **New** below a column of the board also makes an item. Give the file its own name in place of `Untitled`, set `product`, and run `loreloom sync`. Sync sets `type`, `id`, and the times. When `title` is empty, it gets the name of the file.
+
+Run `loreloom handoff setup` before you make the first item. When an item is already there, Obsidian made a normal folder `Handoffs/`, and the setup says `it is not a Git worktree`. Move this folder to another place, run the setup, and put your items into the new `Handoffs/work-items/`.
 
 The `id` must always equal the name of the file, so do not rename the file later. Change the property `title` instead.
 

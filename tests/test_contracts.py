@@ -650,7 +650,7 @@ class WorkItemFilesTests(unittest.TestCase):
         self.assertIn("product: \"\" is not valid. It needs: a name", product)
         self.assertEqual(len(times), 2)
         text = work_items._card_text(
-            text.replace('product: ""', "product: shop").encode(), "", None)
+            "work-items/Tea.md", text.replace('product: ""', "product: shop").encode(), "", None)
         self.assertEqual(records.problems("work-items/Tea.md", text), [])
 
     def test_the_guide_names_every_field(self) -> None:

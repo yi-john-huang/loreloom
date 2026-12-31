@@ -34,7 +34,7 @@ scripts/check_local.sh                 # every gate
 scripts/check_local.sh --portability   # also the Python 3.11 and 3.13 core gates
 ```
 
-`scripts/check_local.sh` runs these gates and exits 1 if any fails. Every gate blocks, including strict validation.
+`scripts/check_local.sh` runs these gates, prints elapsed seconds for each one, and exits 1 if any fails. Every gate blocks, including strict validation. When only note paths (`Sources/`, `Inbox/`, `Wiki/`, `index.md`, `log.md`, and regular `log/YYYY-MM.md` files) differ from the merge base, it runs `SHORT_TESTS` and leaves out `LONG_TESTS`; any doubt runs the full suite.
 
 | Gate | Command |
 |---|---|

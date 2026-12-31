@@ -420,6 +420,15 @@ class IngestGateTests(VaultTestCase):
         self.assertEqual(findings["orphan"], ["Wiki/concepts/Tea.md"])
         self.assertIn("log/2026-11.md: unresolved wikilink", " ".join(findings["broken"]))
 
+    def test_gate_review_wording_points_to_log_append(self) -> None:
+        self.write("Wiki/concepts/Tea.md", wiki_page(body="Tea costs 5 USD.\n"))
+        code, output = self.run_gate("Wiki/concepts/Tea.md")
+        self.assertEqual(code, 0, output)
+        self.assertIn("loreloom log append", output)
+        self.assertNotIn("log.md", output)
+        doc = (REPOSITORY / "scripts/ingest_gate.py").read_text(encoding="utf-8")
+        self.assertNotIn("log.md", doc)
+
     @unittest.skipIf(os.name == "nt", "makes links")
     def test_the_log_of_another_vault_is_not_read(self) -> None:
         """A link and another repository can bring it in. The validator and the lint skip it."""

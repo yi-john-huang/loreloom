@@ -816,8 +816,31 @@ class HandoffGuardTests(unittest.TestCase):
         self.assertTrue('run_gate "handoff guard" run_handoff_guard\n' in script)
         portable = re.search(r"portable tests\".*", script)[0]
         for path in sorted((REPOSITORY / "tests").glob("test_*.py")):
-            if path.stem != "test_validate_change":
+            if path.stem not in ("test_validate_change", "test_check_local"):
                 self.assertIn(f"tests.{path.stem}", portable)
+
+    def test_short_and_long_test_lists_partition_all_test_modules(self) -> None:
+        script = read(REPOSITORY / "scripts/check_local.sh")
+        long_match = re.search(r'^LONG_TESTS="([^"]+)"$', script, re.MULTILINE)
+        short_match = re.search(r'^SHORT_TESTS="([^"]+)"$', script, re.MULTILINE)
+        self.assertIsNotNone(long_match, "LONG_TESTS missing in scripts/check_local.sh")
+        self.assertIsNotNone(short_match, "SHORT_TESTS missing in scripts/check_local.sh")
+        long_names = long_match[1].split()
+        short_names = short_match[1].split()
+        self.assertEqual(len(long_names), len(set(long_names)), "duplicates in LONG_TESTS")
+        self.assertEqual(len(short_names), len(set(short_names)), "duplicates in SHORT_TESTS")
+        self.assertEqual(set(long_names) & set(short_names), set(), "overlap between test lists")
+        actual = {path.stem.removeprefix("test_") for path in (REPOSITORY / "tests").glob("test_*.py")}
+        self.assertEqual(set(long_names) | set(short_names), actual)
+        self.assertIn("item_table", long_names)
+        self.assertIn("work_items", long_names)
+
+    def test_migration_guide_lists_automation_updates(self) -> None:
+        guide = read(REPOSITORY / "docs/migration-v0.2.md")
+        self.assertIn("log/YYYY-MM.md", guide)
+        self.assertIn("check script", guide.casefold())
+        self.assertIn("allowlist", guide.casefold())
+        self.assertIn("log.md", guide)
 
 
 if __name__ == "__main__":

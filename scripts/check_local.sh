@@ -5,7 +5,8 @@
 #   scripts/check_local.sh --portability   also run the Python 3.11 and 3.13 core gates
 #   scripts/check_local.sh --help          show this text
 #
-# Gates: uv sync, handoff guard, doctor, validate daily and strict, index, lint_wiki, full unittest suite.
+# Gates: uv sync, handoff guard, doctor, validate daily and strict, index, lint_wiki, unittest suite.
+# Long engine tests run only when a file outside the note paths differs from the merge base.
 # Every gate blocks. Strict validation is a gate, as it was in the removed CI.
 # The script never changes your Git remotes, config, index, or tracked files.
 # --portability runs on this machine's OS only. Run it on macOS and on Windows
@@ -56,12 +57,12 @@ record_failure() {
 
 # run_gate NAME COMMAND...  Output streams to the terminal. A failure is recorded, never skipped.
 run_gate() {
-  local name="$1"; shift
+  local name="$1" start=$SECONDS; shift
   echo "==> [gate] $name"
   if "$@"; then
-    echo "    PASS: $name"
+    echo "    PASS: $name ($((SECONDS - start))s)"
   else
-    echo "    FAIL: $name"
+    echo "    FAIL: $name ($((SECONDS - start))s)"
     record_failure "$name"
   fi
 }
@@ -203,6 +204,81 @@ sys.exit("\n".join(handoff_guard(Path(sys.argv[2]))) or 0)
 ' "$root/scripts" "$vault"
 }
 
+# Note paths excluded from triggering the full engine test suite.
+# Only monthly log files matching YYYY-MM.md are excluded under log/.
+NOTE_PATHS=(
+  ':(exclude,top)Sources'
+  ':(exclude,top)Inbox'
+  ':(exclude,top)Wiki'
+  ':(exclude,top)index.md'
+  ':(exclude,top)log.md'
+  ':(exclude,top,glob)log/[0-9][0-9][0-9][0-9]-[0-9][0-9].md'
+)
+MONTH_LOG_GLOB=':(top,glob)log/[0-9][0-9][0-9][0-9]-[0-9][0-9].md'
+
+# Engine/long suites run only when a file outside NOTE_PATHS changes.
+LONG_TESTS="handoff_transport isolation item_table publish random results sequences sync work_items"
+SHORT_TESTS="addresses check_local contracts dashboard doctor_vault handoff install jev_advisory lightweight_flow migrate recall records registry session_hook validate_change validate_vault vaultlib vaults wiki_files work_vault"
+
+# Resolve the remote default branch: origin/HEAD, then origin/main, then origin/master.
+default_branch() {
+  local ref
+  if ref="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)" \
+      && git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1; then
+    printf '%s\n' "$ref"
+    return 0
+  fi
+  for ref in origin/main origin/master; do
+    if git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1; then
+      printf '%s\n' "$ref"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Say if a file that the tests are about differs from the merge base of the default branch and HEAD.
+# Any doubt (no remote default branch, no merge base, a git error, or a non-regular month file) returns 0.
+changes_tools() {
+  local branch base extra line mode path
+  branch="$(default_branch)" || return 0
+  base="$(git merge-base "$branch" HEAD 2>/dev/null)" || return 0
+  [ -n "$base" ] || return 0
+  git diff --quiet "$base" -- . "${NOTE_PATHS[@]}" || return 0
+  # Reject a tracked month file that became a symlink, executable, or other non-100644 entry.
+  while IFS= read -r -d '' line && IFS= read -r -d '' path; do
+    read -r _ mode _ _ _ <<<"$line"
+    case "$mode" in
+      100644|000000) ;;
+      *) return 0 ;;
+    esac
+  done < <(git diff --raw --no-renames -z "$base" -- "$MONTH_LOG_GLOB" 2>/dev/null || printf '\0\0')
+  # Check untracked (not ignored) files anywhere outside NOTE_PATHS.
+  extra="$(git ls-files --others --exclude-standard -- . "${NOTE_PATHS[@]}")" || return 0
+  [ -z "$extra" ] || return 0
+  # Reject an untracked month file that is a symlink or executable.
+  while IFS= read -r -d '' path; do
+    if [ -L "$path" ] || [ ! -f "$path" ] || [ -x "$path" ]; then
+      return 0
+    fi
+  done < <(git ls-files -z --others --exclude-standard -- "$MONTH_LOG_GLOB" 2>/dev/null)
+  return 1
+}
+
+run_tests() {
+  local name modules=()
+  if changes_tools; then
+    echo "    Running full test suite (LONG_TESTS + SHORT_TESTS)."
+    uv run --locked python -m unittest discover -s tests
+    return
+  fi
+  for name in $SHORT_TESTS; do
+    modules+=("tests.test_$name")
+  done
+  echo "    Only note paths differ from the merge base; running SHORT_TESTS and leaving out: $LONG_TESTS"
+  uv run --locked python -m unittest "${modules[@]}"
+}
+
 run_default_gates() {
   # The sync gate is fatal: every other gate needs the locked environment.
   run_gate "uv sync --locked --dev" uv sync --locked --dev --quiet
@@ -214,7 +290,7 @@ run_default_gates() {
   run_gate "validate_vault --mode strict" uv run --locked python scripts/validate_vault.py --mode strict
   run_gate "index is current" uv run --locked python scripts/wiki_files.py --check
   run_gate "lint_wiki" uv run --locked python scripts/lint_wiki.py
-  run_gate "unittest (full suite)" uv run --locked python -m unittest discover -s tests
+  run_gate "unittest" run_tests
 }
 
 # The removed CI ran these on Python 3.11 and 3.13 (fail-fast: false), so no gate stops the loop.

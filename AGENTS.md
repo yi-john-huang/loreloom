@@ -87,7 +87,7 @@ After making changes:
 - run `uv run --locked python scripts/validate_vault.py --mode daily`; in strict mode run `uv run --locked python scripts/validate_vault.py --mode strict`;
 - report created, updated, skipped, and uncertain items;
 - in the lightweight flow, request owner review only for pages that fail the auto-accept rule, and record each one in the log; in strict mode, request human review for new Knowledge claims and material Wiki changes;
-- before a push the user asked for, run `scripts/check_local.sh` (there is no GitHub Actions), and add `--portability` when the change touches the portable core;
+- before a push the user asked for, run `scripts/check_local.sh` (there is no GitHub Actions; note-only changes skip long engine tests), and add `--portability` when the change touches the portable core;
 - do not commit or push unless the user explicitly asks. The handoff tool may commit and push to the handoffs branch when the owner sets `auto_push = true`.
 
 ## Definition of done

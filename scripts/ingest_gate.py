@@ -9,7 +9,7 @@ A page is auto-accepted (``status: reviewed``) only when all of these hold:
 - the page records no contradiction.
 
 Every other page stays ``status: draft`` (or moves to ``Wiki/_review/``) and
-is recorded in ``log.md``. The gate reads pages and never changes them. It is
+is recorded with ``loreloom log append``. The gate reads pages and never changes them. It is
 a floor: an agent must also send a page to review when it sees a quantity
 written in words or a conflict that this script cannot detect.
 """
@@ -182,7 +182,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not reasons:
             print(f"{name}: accept -> status: reviewed")
             continue
-        print(f"{name}: review -> status: draft; record in log.md")
+        print(f"{name}: review -> status: draft; record with loreloom log append")
         for reason in reasons:
             print(f"  - {reason}")
         if (

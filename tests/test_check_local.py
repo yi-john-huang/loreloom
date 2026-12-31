@@ -193,6 +193,29 @@ class ChangedToolsTests(unittest.TestCase):
         ):
             self.assertNotIn(f"tests.test_{long_name}", result.stdout.splitlines()[-1])
         self.assertIn("tests.test_wiki_files", result.stdout)
+        self.assertIn("scripts/run_tests.py --jobs auto", result.stdout)
+
+    def test_run_portability_skips_default_python_version(self) -> None:
+        with tempfile.TemporaryDirectory() as stub_tmp:
+            stub_dir = Path(stub_tmp)
+            stub = write(
+                stub_dir,
+                "uv",
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '  *"sys.version_info"*) echo "3.13" ;;\n'
+                '  *) printf "%s\\n" "$*" ;;\n'
+                "esac\n",
+            )
+            stub.chmod(0o755)
+            result = self.run_shell(
+                "run_portability",
+                env={**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}"},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SKIP: portability py3.13", result.stdout)
+        self.assertIn("portability py3.11: portable tests", result.stdout)
+        self.assertIn("scripts/run_tests.py --jobs auto", result.stdout)
 
     def test_run_gate_prints_elapsed_seconds(self) -> None:
         ok = self.run_shell('run_gate "fast" true')

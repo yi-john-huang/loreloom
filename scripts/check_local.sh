@@ -218,7 +218,7 @@ MONTH_LOG_GLOB=':(top,glob)log/[0-9][0-9][0-9][0-9]-[0-9][0-9].md'
 
 # Engine/long suites run only when a file outside NOTE_PATHS changes.
 LONG_TESTS="handoff_transport isolation item_table publish random results sequences sync work_items"
-SHORT_TESTS="addresses check_local contracts dashboard doctor_vault handoff install jev_advisory lightweight_flow migrate recall records registry session_hook validate_change validate_vault vaultlib vaults wiki_files work_vault"
+SHORT_TESTS="addresses check_local contracts dashboard doctor_vault handoff install jev_advisory lightweight_flow migrate recall records registry run_tests session_hook validate_change validate_vault vaultlib vaults wiki_files work_vault"
 
 # Resolve the remote default branch: origin/HEAD, then origin/main, then origin/master.
 default_branch() {
@@ -269,14 +269,14 @@ run_tests() {
   local name modules=()
   if changes_tools; then
     echo "    Running full test suite (LONG_TESTS + SHORT_TESTS)."
-    uv run --locked python -m unittest discover -s tests
+    uv run --locked python scripts/run_tests.py --jobs auto
     return
   fi
   for name in $SHORT_TESTS; do
     modules+=("tests.test_$name")
   done
   echo "    Only note paths differ from the merge base; running SHORT_TESTS and leaving out: $LONG_TESTS"
-  uv run --locked python -m unittest "${modules[@]}"
+  uv run --locked python scripts/run_tests.py --jobs auto "${modules[@]}"
 }
 
 run_default_gates() {
@@ -293,15 +293,24 @@ run_default_gates() {
   run_gate "unittest" run_tests
 }
 
+default_python_version() {
+  uv run --locked python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true
+}
+
 # The removed CI ran these on Python 3.11 and 3.13 (fail-fast: false), so no gate stops the loop.
 run_portability() {
-  local py
+  local py default_py
+  default_py="$(default_python_version)"
   for py in 3.11 3.13; do
+    if [ -n "$default_py" ] && [ "$py" = "$default_py" ]; then
+      echo "==> [gate] SKIP: portability py$py (already ran as default interpreter)"
+      continue
+    fi
     run_gate "portability py$py: doctor_vault" run_doctor "$py"
     run_gate "portability py$py: validate daily" uv run --locked --python "$py" python scripts/validate_vault.py --mode daily
     run_gate "portability py$py: validate strict" uv run --locked --python "$py" python scripts/validate_vault.py --mode strict
     run_gate "portability py$py: index is current" uv run --locked --python "$py" python scripts/wiki_files.py --check
-    run_gate "portability py$py: portable tests" uv run --locked --python "$py" python -m unittest tests.test_addresses tests.test_contracts tests.test_dashboard tests.test_doctor_vault tests.test_handoff tests.test_handoff_transport tests.test_install tests.test_isolation tests.test_item_table tests.test_jev_advisory tests.test_lightweight_flow tests.test_migrate tests.test_publish tests.test_random tests.test_recall tests.test_records tests.test_registry tests.test_results tests.test_sequences tests.test_session_hook tests.test_sync tests.test_validate_vault tests.test_vaultlib tests.test_vaults tests.test_wiki_files tests.test_work_items tests.test_work_vault
+    run_gate "portability py$py: portable tests" uv run --locked --python "$py" python scripts/run_tests.py --jobs auto tests.test_addresses tests.test_contracts tests.test_dashboard tests.test_doctor_vault tests.test_handoff tests.test_handoff_transport tests.test_install tests.test_isolation tests.test_item_table tests.test_jev_advisory tests.test_lightweight_flow tests.test_migrate tests.test_publish tests.test_random tests.test_recall tests.test_records tests.test_registry tests.test_results tests.test_run_tests tests.test_sequences tests.test_session_hook tests.test_sync tests.test_validate_vault tests.test_vaultlib tests.test_vaults tests.test_wiki_files tests.test_work_items tests.test_work_vault
   done
   # Switching interpreters rebuilt .venv. Restore the .python-version environment.
   run_gate "restore default environment" uv sync --locked --dev --quiet

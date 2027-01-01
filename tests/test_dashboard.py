@@ -146,7 +146,7 @@ class PageTests(unittest.TestCase):
         self.assertFalse((REPOSITORY / ".obsidian/community-plugins.json").exists())
         self.assertNotIn("```dataview", self.page)
 
-    def test_the_page_needs_no_file_that_git_ignores(self) -> None:
+    def test_the_page_does_not_name_the_local_chart(self) -> None:
         """A copy of the vault from Git has no local chart. Obsidian counts the cards itself."""
         self.assertNotIn(board_chart.NAME, self.page)
         self.assertNotIn("```base", self.page)

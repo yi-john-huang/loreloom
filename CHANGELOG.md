@@ -62,7 +62,7 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - Work items: one small file for each piece of work, in `Handoffs/work-items/` on the `handoffs` branch. An item has a status (`to-do`, `in-progress`, `blocked`, `done`), a product, and optional fields such as `component`, `assignee`, `tracker`, and `links`. See `docs/FRONTMATTER.md`.
 - `loreloom work add`, `set`, `list`, and `summary`. `add` and `set` check, save, and publish one item. An agent uses them through the new `work-item` skill.
 - A dashboard for people in Obsidian: `Dashboard.md`, `Work items.base`, and `Handoffs.base`. It shows a board, the open work of each product, and the handoffs. It uses only the Bases plugin of Obsidian. See `docs/DASHBOARD.md`.
-- Cards show a colored dot for each status. The dashboard donut shows the counts and percentages of cards on the board. A successful `loreloom sync` refreshes this local snapshot. Use `loreloom work chart` to refresh it without sharing changes.
+- Cards show a colored dot for each status. `loreloom work chart` writes a donut picture with the counts and percentages of the cards on the board to `Loreloom board.svg` on this computer. It shares no changes.
 - A person moves a card or changes an item in Obsidian, and `loreloom sync` publishes it. Comments, unknown fields, and the order of the fields stay. A wrong item stops only itself, and `sync` names it with the way to correct it. A secret in one item stops the whole `sync`. An address with a suspicious field or form, such as `?key=`, stops only its item.
 - One tracker address belongs to one item. When two computers add an item with the same address, the item on the remote stays, and the other one waits for a decision of the person.
 - `handoff write session --item` connects a handoff to its work item.
@@ -71,7 +71,7 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 
 ### Changed
 
-- The dashboard shows the count of cards for each status with the new view `Counts` of `Work items.base`, in place of the donut picture. Obsidian computes the counts from the work items, so the dashboard needs no file that Git ignores. The dashboard no longer shows the donut, the percentages, and the time of the snapshot. `loreloom work chart` still writes `Loreloom board.svg`. `loreloom sync` refreshes this file only when `Dashboard.md` contains its name.
+- The dashboard shows the count of cards for each status with the new view `Counts` of `Work items.base`, in place of the donut picture. Obsidian computes the counts from the work items, so the dashboard does not need the picture, which Git ignores. The dashboard no longer shows the donut, the percentages, and the time of the snapshot. `loreloom work chart` still writes `Loreloom board.svg`. `loreloom sync` refreshes this file only when `Dashboard.md` contains its name.
 - The `ingest`, `query`, and `file-answer` skills start with a recall search. No skill reads the whole `index.md` or `log.md`, and a contract test fails when such an instruction returns.
 - The `recall`, `handoff`, and `pickup` skills use the `loreloom` command, so they work in every repository of a connected computer.
 - `scripts/validate_vault.py` does not scan `.spec/` for wikilinks, because specifications hold example links.

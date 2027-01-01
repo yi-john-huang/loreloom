@@ -71,6 +71,7 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 
 ### Changed
 
+- The dashboard shows the count of cards for each status with the new view `Counts` of `Work items.base`, in place of the donut picture. Obsidian computes the counts from the work items, so the dashboard needs no file that Git ignores. The dashboard no longer shows the donut, the percentages, and the time of the snapshot. `loreloom work chart` still writes `Loreloom board.svg`. `loreloom sync` refreshes this file only when `Dashboard.md` contains its name.
 - The `ingest`, `query`, and `file-answer` skills start with a recall search. No skill reads the whole `index.md` or `log.md`, and a contract test fails when such an instruction returns.
 - The `recall`, `handoff`, and `pickup` skills use the `loreloom` command, so they work in every repository of a connected computer.
 - `scripts/validate_vault.py` does not scan `.spec/` for wikilinks, because specifications hold example links.

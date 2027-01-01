@@ -36,8 +36,9 @@ class ViewTests(unittest.TestCase):
 
     def test_the_views_and_their_types(self) -> None:
         self.assertEqual({name: view["type"] for name, view in self.views.items()}, {
-            "Board": "kanban", "In progress": "table", "Done": "table", "By product": "table",
-            "To repair": "table", "Open sessions": "table", "Bot runs": "table"})
+            "Board": "kanban", "Counts": "table", "In progress": "table", "Done": "table",
+            "By product": "table", "To repair": "table", "Open sessions": "table",
+            "Bot runs": "table"})
         self.assertEqual([view["name"] for view in self.items["views"]][0], "Board")
 
     def test_the_board_has_the_four_columns_and_the_card_fields(self) -> None:
@@ -56,6 +57,14 @@ class ViewTests(unittest.TestCase):
             if status != "done":
                 self.assertIn(f'status == "{status}", "{color}"', colors)
         self.assertIn("escapeHTML(if(title, title, file.name)", self.items["formulas"]["card"])
+
+    def test_the_counts_use_the_rules_of_the_board(self) -> None:
+        counts, board = self.views["Counts"], self.views["Board"]
+        for key in ("filters", "groupBy", "groupOrder"):
+            self.assertEqual(counts[key], board[key], key)
+        # Each card on the board has a status. So this summary is the count of a group.
+        self.assertEqual(counts["summaries"], {"status": "Filled"})
+        self.assertEqual(counts["order"], ["formula.card", "status"])
 
     def test_each_view_of_the_items(self) -> None:
         self.assertEqual(self.items["filters"], {"and": [
@@ -107,6 +116,7 @@ class ViewTests(unittest.TestCase):
         for view in self.views.values():
             columns = [*view["order"], *(sort["property"] for sort in view.get("sort", []))]
             columns += [view["groupBy"]["property"]] if "groupBy" in view else []
+            columns += view.get("summaries", [])
             self.assertEqual([name for name in columns if name.startswith("note.")], [])
         for name in ("app.json", "core-plugins.json"):
             text = (REPOSITORY / ".obsidian" / name).read_text(encoding="utf-8")
@@ -122,7 +132,7 @@ class PageTests(unittest.TestCase):
         expected = [(name, view["name"]) for name in ("Work items.base", "Handoffs.base")
                     for view in load(name)["views"]]
         self.assertEqual(sorted(shown), sorted(expected))
-        self.assertEqual(shown[0], ("Work items.base", "Board"))
+        self.assertEqual(shown[:2], [("Work items.base", "Counts"), ("Work items.base", "Board")])
         # Only two columns fit on the page. So a link opens the board in full width.
         self.assertIn("[Open the board in full width](Work%20items.base#Board)", self.page)
 
@@ -136,10 +146,11 @@ class PageTests(unittest.TestCase):
         self.assertFalse((REPOSITORY / ".obsidian/community-plugins.json").exists())
         self.assertNotIn("```dataview", self.page)
 
-    def test_the_chart_uses_only_the_local_svg(self) -> None:
-        inline = yaml.safe_load(self.page.split("```base")[1].split("```")[0])
-        self.assertEqual(inline["filters"], f'file.path == "{board_chart.NAME}"')
-        self.assertEqual(inline["formulas"], {"chart": "image(file)"})
+    def test_the_page_needs_no_file_that_git_ignores(self) -> None:
+        """A copy of the vault from Git has no local chart. Obsidian counts the cards itself."""
+        self.assertNotIn(board_chart.NAME, self.page)
+        self.assertNotIn("```base", self.page)
+        # `loreloom work chart` still writes the chart on this computer.
         self.assertIn("/" + board_chart.NAME, (REPOSITORY / ".gitignore").read_text().splitlines())
 
 

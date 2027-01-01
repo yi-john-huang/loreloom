@@ -9,7 +9,6 @@ Each card is a **work item**: one small file in `Handoffs/work-items/`. [Frontma
 | View | What it shows |
 |---|---|
 | Board | Four columns: `to-do`, `in-progress`, `blocked`, and `done`. A done item leaves the board after 30 days |
-| Counts | The cards of the board in one table, with the count of cards for each status |
 | In progress and blocked | Work that somebody does now. An item without a change in 7 days is `stale` |
 | Done | The results of the last 30 days |
 | All items by product | Every item with its status |
@@ -25,12 +24,12 @@ Each card is a **work item**: one small file in `Handoffs/work-items/`. [Frontma
 
 A dot beside each card title shows its status. Gray means **To do**, blue means **In progress**, orange-red means **Blocked**, and green means **Done**. The dot changes when you move a card. The column names stay visible.
 
-The view **Counts** groups the cards of the board by status. A summary at the top of each group gives the count of its cards. Obsidian computes the counts from the files in `Handoffs/work-items/`, so the view needs no other file and no command. A copy of the vault that holds only the content from Git has each file that the view needs.
+The header of each column of the board shows the count of its cards. This is observed behavior: Obsidian 1.14.4 on macOS and Obsidian 1.15.1 on Linux showed it. The Obsidian documentation does not promise it, so another version can differ.
 
-- The view uses the filter of the board. It counts cards before you share them. It leaves out items in **To repair** and cards completed 30 days ago or earlier. A card you just moved to **Done** counts even before sync sets its completion time.
-- The view is a table with a summary, as the Obsidian documentation describes it. The [trial](trials/dashboard.md) did not test this view.
+- The board counts cards before you share them. It leaves out items in **To repair** and cards completed 30 days ago or earlier. A card you just moved to **Done** counts even before sync sets its completion time.
+- Only about two columns fit on the page. To see the column `done` and its count, scroll the board to the right, or use the link **Open the board in full width**.
 
-Earlier, the dashboard showed a picture in this place: a donut with the counts, the percentages, and the time of the snapshot. Git ignores the picture, so a copy of the vault from Git did not have it. The view **Counts** shows no donut, no percentages, and no time.
+Earlier, the dashboard showed a picture above the board: a donut with the counts, the percentages, and the time of the snapshot. Git ignores the picture, so a copy of the vault from Git did not have it. Nothing replaces the picture. The dashboard shows no donut, no percentages, and no time of a snapshot.
 
 `loreloom work chart` still writes the picture to `Loreloom board.svg` at the top of the vault, and the dashboard does not show it. Loreloom writes only counts, percentages, labels, colors and the time to this file. `loreloom sync` refreshes the file only when `Dashboard.md` contains its name, as an older dashboard does. If you use the command in an existing vault, also add `/Loreloom board.svg` to its `.gitignore`.
 

@@ -4,9 +4,7 @@ The board shows cards on **this computer**. Run `loreloom sync` to share your ch
 
 ## Board
 
-**[Open the board in full width](Work%20items.base#Board)** to see all four columns. The dots change as you move cards. The table below groups the cards by status and shows the count of each group.
-
-![[Work items.base#Counts]]
+**[Open the board in full width](Work%20items.base#Board)** to see all four columns. The dots change as you move cards. In the Obsidian versions that we checked, the header of each column shows the count of its cards.
 
 Drag a card to change its status. Add a `result` for **done** or a `blocked_by` reason for **blocked**.
 

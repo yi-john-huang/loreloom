@@ -54,24 +54,6 @@ views:
       - property: updated
         direction: DESC
   - type: table
-    name: Counts
-    filters:
-      and:
-        - if(status == "done" && completed, date(completed) > now() - "30 days", true)
-    groupBy:
-      property: status
-      direction: ASC
-    groupOrder:
-      - to-do
-      - in-progress
-      - blocked
-      - done
-    order:
-      - formula.card
-      - status
-    summaries:
-      status: Filled
-  - type: table
     name: In progress
     filters:
       or:

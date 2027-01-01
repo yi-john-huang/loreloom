@@ -10,6 +10,7 @@ import unittest
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 from xml.etree import ElementTree
 
 import yaml
@@ -140,7 +141,9 @@ class PageTests(unittest.TestCase):
 
     def test_the_page_does_not_name_the_local_chart(self) -> None:
         """A copy of the vault from Git has no local chart, so the page must not need it."""
-        self.assertNotIn(board_chart.NAME, self.page)
+        # A Markdown link holds the name with %20 in the place of the space.
+        for name in (board_chart.NAME, quote(board_chart.NAME)):
+            self.assertNotIn(name, self.page)
         self.assertNotIn("```base", self.page)
         # `loreloom work chart` still writes the chart on this computer.
         self.assertIn("/" + board_chart.NAME, (REPOSITORY / ".gitignore").read_text().splitlines())

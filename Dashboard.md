@@ -4,19 +4,7 @@ The board shows cards on **this computer**. Run `loreloom sync` to share your ch
 
 ## Board
 
-**[Open the board in full width](Work%20items.base#Board)** to see all four columns. The dots change as you move cards. Refresh the donut with `loreloom sync` or use `loreloom work chart` to keep changes local.
-
-```base
-filters: file.path == "Loreloom board.svg"
-formulas:
-  chart: image(file)
-views:
-  - type: list
-    name: Board snapshot
-    markers: none
-    order:
-      - formula.chart
-```
+**[Open the board in full width](Work%20items.base#Board)** to see all four columns. The dots change as you move cards. In the Obsidian versions that we checked, the header of each column shows the count of its cards.
 
 Drag a card to change its status. Add a `result` for **done** or a `blocked_by` reason for **blocked**.
 

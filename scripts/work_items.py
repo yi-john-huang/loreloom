@@ -662,5 +662,6 @@ def add_commands(commands: Any) -> None:
     summary = actions.add_parser(
         "summary", help="count the items, and say what is not shared yet")
     summary.set_defaults(run=run_summary)
-    chart = actions.add_parser("chart", help="refresh the local dashboard donut without publishing")
+    chart = actions.add_parser(
+        "chart", help=f"write the local picture {board_chart.NAME} without publishing")
     chart.set_defaults(run=run_chart)

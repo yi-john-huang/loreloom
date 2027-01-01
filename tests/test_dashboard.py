@@ -10,6 +10,7 @@ import unittest
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 from xml.etree import ElementTree
 
 import yaml
@@ -127,7 +128,9 @@ class PageTests(unittest.TestCase):
         self.assertIn("[Open the board in full width](Work%20items.base#Board)", self.page)
 
     def test_the_page_says_what_it_shows(self) -> None:
-        for words in ("this computer", "loreloom sync", "docs/DASHBOARD.md"):
+        # The headers of the board are the only place with the counts.
+        for words in ("this computer", "loreloom sync", "docs/DASHBOARD.md",
+                      "header of each column shows the count of its cards"):
             self.assertIn(words, self.page)
 
     def test_only_a_core_plugin_is_necessary(self) -> None:
@@ -136,10 +139,13 @@ class PageTests(unittest.TestCase):
         self.assertFalse((REPOSITORY / ".obsidian/community-plugins.json").exists())
         self.assertNotIn("```dataview", self.page)
 
-    def test_the_chart_uses_only_the_local_svg(self) -> None:
-        inline = yaml.safe_load(self.page.split("```base")[1].split("```")[0])
-        self.assertEqual(inline["filters"], f'file.path == "{board_chart.NAME}"')
-        self.assertEqual(inline["formulas"], {"chart": "image(file)"})
+    def test_the_page_does_not_name_the_local_chart(self) -> None:
+        """A copy of the vault from Git has no local chart, so the page must not need it."""
+        # A Markdown link holds the name with %20 in the place of the space.
+        for name in (board_chart.NAME, quote(board_chart.NAME)):
+            self.assertNotIn(name, self.page)
+        self.assertNotIn("```base", self.page)
+        # `loreloom work chart` still writes the chart on this computer.
         self.assertIn("/" + board_chart.NAME, (REPOSITORY / ".gitignore").read_text().splitlines())
 
 

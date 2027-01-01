@@ -102,7 +102,7 @@ def refresh(vault: Path) -> None:
 
 
 def refresh_if_used(vault: Path) -> None:
-    """Older vaults may have a dashboard without the chart."""
+    """Only a dashboard that names the chart shows it. The shipped one does not."""
     page = vault / "Dashboard.md"
     if page.is_symlink() or not page.is_file():
         return

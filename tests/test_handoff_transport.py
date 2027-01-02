@@ -610,8 +610,11 @@ class PushGuardTests(TransportCase):
             self.remote_files(), ["bots/.keep", "projects/.keep", "projects/app[1]/a.md"])
 
     def test_the_pathspec_variables_of_git_change_nothing(self) -> None:
-        write(self.vault, "handoffs/x.md", "x\n")
-        git(self.vault, "add", "--force", "handoffs/x.md")
+        # The index gets the entry directly. On a disk that ignores letter case, a file
+        # handoffs/x.md lands in the Handoffs checkout, and `git add` tracks nothing.
+        blob = git(self.vault, "hash-object", "-w", str(write(self.root, "x.md", "x\n")))
+        git(self.vault, "update-index", "--add", "--cacheinfo", f"100644,{blob},handoffs/x.md")
+        self.assertEqual(git(self.vault, "ls-files", "--", ":(icase)handoffs"), "handoffs/x.md")
         for name in ("LITERAL", "GLOB", "NOGLOB", "ICASE"):
             with self.subTest(name=name):
                 self.environment[f"GIT_{name}_PATHSPECS"] = "1"

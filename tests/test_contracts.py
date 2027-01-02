@@ -715,11 +715,14 @@ class HandoffGuardTests(unittest.TestCase):
                 self.assertIn(name, output)
 
     def test_a_tracked_handoff_fails_in_another_letter_case(self) -> None:
-        write(self.vault, "handoffs/bots/demo-bot/1.md", handoff("Real"))
+        name = "handoffs/bots/demo-bot/1.md"
+        write(self.vault, name, handoff("Real"))
+        # On a disk that ignores letter case, /Handoffs/ in .gitignore hides this folder too.
+        git(self.vault, "add", "--force", name)
         self.commit()
         passed, output = self.guard()
         self.assertFalse(passed)
-        self.assertIn("handoffs/bots/demo-bot/1.md", output)
+        self.assertIn(name, output)
 
     def test_a_handoffs_branch_fails_only_while_handoffs_are_off(self) -> None:
         off = HANDOFF_CONFIG.replace("enabled = true", "enabled = false").replace(

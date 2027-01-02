@@ -170,6 +170,7 @@ The format is based on Keep a Changelog, and the project follows semantic versio
 - A pickup of a handoff whose status covers two lines is refused. Earlier, it wrote a wrong status.
 - A handoff that has a frontmatter field two times is reported, also when one name has quotes. Earlier, YAML used the last one, and no tool said so.
 - A page with an impossible date, such as month 13, no longer stops `recall` or the validator. Both tools name the page and continue.
+- Three tests failed on a Mac with a disk that ignores letter case and an environment that uv 0.11.26 made. They pass there now. Two handoff guard tests need Git to track a file in `handoffs/`, and on such a disk Git tracked nothing. In `tests/test_contracts.py` the cause was that `/Handoffs/` in `.gitignore` also ignores `handoffs/`; the test now adds its file with `git add --force`. In `tests/test_handoff_transport.py` the cause was that the file landed in the `Handoffs` checkout; the test now writes the index entry directly. The import check of recall in `tests/test_recall.py` accepts the `_virtualenv` module that Python loads at its start when uv wrote `_virtualenv.pth` into the environment. It runs each command with and without that module, and it has a test of the check itself.
 
 ### Removed
 

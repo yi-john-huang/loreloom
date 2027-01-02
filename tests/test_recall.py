@@ -883,10 +883,14 @@ class SideEffectTests(RecallTestCase):
     # With that file, Python loads the module _virtualenv at its start, before this program.
     # The two modes treat that one entry of sys.modules in different ways:
     # - "kept": the entry stays, as it is when a person runs the command. After the command
-    #   the program leaves it out only when it is still the same object.
+    #   the program leaves it out only when it is still the same object, with the same file,
+    #   the same spec, and the same origin of the spec.
     # - "removed": the program takes the entry out before the command runs. So a
     #   _virtualenv that is there after the command was added after the start.
     # A test of a real command runs it in each mode.
+    #
+    # These checks find a wrong environment and a command that loads a package. They are not
+    # a defence against a command that attacks the check.
     MODES = ("kept", "removed")
     PROGRAM = (
         "import sys\n"
@@ -897,6 +901,8 @@ class SideEffectTests(RecallTestCase):
         "folders = {os.path.realpath(folder) for folder in site.getsitepackages()}\n"
         "where = getattr(early, '__file__', None)\n"
         "real = os.path.realpath(where) if where else ''\n"
+        "spec = getattr(early, '__spec__', None)\n"
+        "origin = getattr(spec, 'origin', None)\n"
         "assert early is None or (\n"
         "    os.path.isfile(real) and os.path.dirname(real) in folders\n"
         "), ('_virtualenv of the start is not a file of this environment', where)\n"
@@ -909,8 +915,13 @@ class SideEffectTests(RecallTestCase):
         "except SystemExit as stop:\n"
         "    assert stop.code == 0, stop.code\n"
         # Only the exact name _virtualenv is left out, and only with the object of the start.
+        # importlib.reload keeps the object and gives it a new spec. So the file, the spec,
+        # and the origin of the spec must also be the ones from before the command.
         "names = set(sys.modules)\n"
-        "if early is not None and sys.modules.get('_virtualenv') is early:\n"
+        "now = getattr(early, '__spec__', None)\n"
+        "if (early is not None and sys.modules.get('_virtualenv') is early\n"
+        "        and getattr(early, '__file__', None) == where\n"
+        "        and now is spec and getattr(now, 'origin', None) == origin):\n"
         "    names.discard('_virtualenv')\n"
         "top = {name.partition('.')[0] for name in names}\n"
         # This counts each other _virtualenv and each _virtualenv.NAME, with a file or not.
@@ -954,6 +965,7 @@ class SideEffectTests(RecallTestCase):
         module = write(folder, "_virtualenv.py", "")
         outside = write(root, "outside/elsewhere.py", "")
         package = write(root, "packages/foo.py", "")
+        other = write(root, "other/_virtualenv.py", "changed = True\n")
 
         def start(file: Path, link_to: Path | None = None) -> str:
             """Return lines that give the program one site-packages folder and one start module."""
@@ -973,6 +985,12 @@ class SideEffectTests(RecallTestCase):
                 )
             return lines
 
+        # The module that Python loads at its start has a spec. A reload gives it a new one.
+        with_spec = start(module) + (
+            "import importlib.util\n"
+            "module.__spec__ = importlib.util.spec_from_file_location(\n"
+            "    '_virtualenv', module.__file__)\n"
+        )
         loaded = "AssertionError: the command loaded _virtualenv"
         not_a_file = "_virtualenv of the start is not a file of this environment"
         both = dict.fromkeys(self.MODES, not_a_file)
@@ -1003,6 +1021,40 @@ class SideEffectTests(RecallTestCase):
                 "if '_virtualenv' in sys.modules:\n"
                 "    socket.getaddrinfo('example.invalid', 80)\n",
                 {"kept": "AssertionError: network call"},
+            ),
+            # A reload runs a file again in the object of the start, so the object stays the
+            # same. In the mode "removed" these commands reload nothing, so only "kept" can
+            # see them.
+            "a reload of _virtualenv from another folder": (
+                with_spec,
+                "import importlib, sys\n"
+                "if '_virtualenv' in sys.modules:\n"
+                f"    sys.path.insert(0, {str(other.parent)!r})\n"
+                "    importlib.reload(sys.modules['_virtualenv'])\n",
+                {"kept": loaded},
+            ),
+            "a reload of _virtualenv from the same file": (
+                with_spec,
+                "import importlib, sys\n"
+                "if '_virtualenv' in sys.modules:\n"
+                "    importlib.reload(sys.modules['_virtualenv'])\n",
+                {"kept": loaded},
+            ),
+            # Without a reload, a command can give the module another file, or its spec
+            # another origin. So each comparison of the program has its own case.
+            "another file for the module of the start": (
+                with_spec,
+                "import sys\n"
+                "if '_virtualenv' in sys.modules:\n"
+                f"    sys.modules['_virtualenv'].__file__ = {str(other)!r}\n",
+                {"kept": loaded},
+            ),
+            "another origin for the spec of the start": (
+                with_spec,
+                "import sys\n"
+                "if '_virtualenv' in sys.modules:\n"
+                f"    sys.modules['_virtualenv'].__spec__.origin = {str(other)!r}\n",
+                {"kept": loaded},
             ),
             # The mode must not change the place of the command in the arguments of Python.
             "a package only when the command is the first argument": (

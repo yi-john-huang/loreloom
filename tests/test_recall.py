@@ -873,38 +873,162 @@ class SideEffectTests(RecallTestCase):
         after = git("status", "--porcelain", "--untracked-files=all")
         self.assertEqual(after, before)
 
+    # Python runs this program with a command: a script and its arguments. During the
+    # command, connect, connect_ex, and getaddrinfo of socket raise an error. After the
+    # command, the program ends with an error when sys.modules holds a name that the checks
+    # below count. run_program puts one line before the program that sets `kept`, the mode.
+    # So the command is the first argument after the program, as it was with one mode.
+    #
+    # uv 0.11.26 wrote _virtualenv.pth into the environments that it made for these tests.
+    # With that file, Python loads the module _virtualenv at its start, before this program.
+    # The two modes treat that one entry of sys.modules in different ways:
+    # - "kept": the entry stays, as it is when a person runs the command. After the command
+    #   the program leaves it out only when it is still the same object.
+    # - "removed": the program takes the entry out before the command runs. So a
+    #   _virtualenv that is there after the command was added after the start.
+    # A test of a real command runs it in each mode.
+    MODES = ("kept", "removed")
+    PROGRAM = (
+        "import sys\n"
+        "early = sys.modules.get('_virtualenv') if kept else sys.modules.pop('_virtualenv', None)\n"
+        "import os, runpy, site, socket\n"
+        # The module of the start must name a file that exists in site-packages of this
+        # environment. realpath follows a link of the file too.
+        "folders = {os.path.realpath(folder) for folder in site.getsitepackages()}\n"
+        "where = getattr(early, '__file__', None)\n"
+        "real = os.path.realpath(where) if where else ''\n"
+        "assert early is None or (\n"
+        "    os.path.isfile(real) and os.path.dirname(real) in folders\n"
+        "), ('_virtualenv of the start is not a file of this environment', where)\n"
+        "def blocked(*_): raise AssertionError('network call')\n"
+        "socket.socket.connect = socket.socket.connect_ex = blocked\n"
+        "socket.getaddrinfo = blocked\n"
+        "sys.argv = sys.argv[1:]\n"
+        "try:\n"
+        "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        "except SystemExit as stop:\n"
+        "    assert stop.code == 0, stop.code\n"
+        # Only the exact name _virtualenv is left out, and only with the object of the start.
+        "names = set(sys.modules)\n"
+        "if early is not None and sys.modules.get('_virtualenv') is early:\n"
+        "    names.discard('_virtualenv')\n"
+        "top = {name.partition('.')[0] for name in names}\n"
+        # This counts each other _virtualenv and each _virtualenv.NAME, with a file or not.
+        "assert '_virtualenv' not in top, 'the command loaded _virtualenv'\n"
+        "own = {'board_chart', 'migrate_vault', 'recall', 'handoff', 'install_agents', 'publish', 'records', 'registry', 'results', 'session_hook', 'sync', 'vaultlib', 'vaults', 'wiki_files', 'work_items', 'yaml', '_yaml', '__main__'}\n"
+        # This counts a top-level name only when it is not in `own`, is not a name of the
+        # standard library, and its own entry in sys.modules has a file.
+        "extra = {n for n in top - own - set(sys.stdlib_module_names)\n"
+        "         if getattr(sys.modules.get(n), '__file__', None)}\n"
+        "assert not extra, extra\n"
+    )
+
+    def run_program(
+        self, mode: str, *command: str, before: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        self.assertIn(mode, self.MODES)
+        return subprocess.run(
+            [sys.executable, "-c", f"{before}kept = {mode == 'kept'}\n{self.PROGRAM}", *command],
+            capture_output=True,
+            encoding="utf-8",
+            env={**os.environ, "LORELOOM_VAULT": str(self.vault)},
+        )
+
     def test_search_and_brief_use_no_network_and_no_new_package(self) -> None:
         page = self.page("A", "Alpha.\n", extra="tags: [demo]\n")
         self.handoff_file("Handoffs/projects/demo/1.md", "Work")
-        program = (
-            "import runpy, socket, sys\n"
-            "def blocked(*_): raise AssertionError('network call')\n"
-            "socket.socket.connect = socket.socket.connect_ex = blocked\n"
-            "socket.getaddrinfo = blocked\n"
-            "sys.argv = sys.argv[1:]\n"
-            "try:\n"
-            "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
-            "except SystemExit as stop:\n"
-            "    assert stop.code == 0, stop.code\n"
-            "top = {name.partition('.')[0] for name in sys.modules}\n"
-            "own = {'board_chart', 'migrate_vault', 'recall', 'handoff', 'install_agents', 'publish', 'records', 'registry', 'results', 'session_hook', 'sync', 'vaultlib', 'vaults', 'wiki_files', 'work_items', 'yaml', '_yaml', '__main__'}\n"
-            "extra = {n for n in top - own - set(sys.stdlib_module_names)\n"
-            "         if getattr(sys.modules.get(n), '__file__', None)}\n"
-            "assert not extra, extra\n"
-        )
         for words, expected in (
             (("search", "alpha"), page), (("brief", "--project", "demo"), page),
             (("brief", "--start", "--project", "demo"), "Handoffs/projects/demo/1.md"),
         ):
-            with self.subTest(words=words):
-                result = subprocess.run(
-                    [sys.executable, "-c", program, str(LORELOOM), "recall", *words],
-                    capture_output=True,
-                    encoding="utf-8",
-                    env={**os.environ, "LORELOOM_VAULT": str(self.vault)},
+            for mode in self.MODES:
+                with self.subTest(words=words, mode=mode):
+                    result = self.run_program(mode, str(LORELOOM), "recall", *words)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected, result.stdout)
+
+    def test_the_program_accepts_only_the_module_of_the_start(self) -> None:
+        """Each case needs the error in the modes that it names. The first case needs none."""
+        root = self.vault.parent
+        folder = root / "site-packages"
+        module = write(folder, "_virtualenv.py", "")
+        outside = write(root, "outside/elsewhere.py", "")
+        package = write(root, "packages/foo.py", "")
+
+        def start(file: Path, link_to: Path | None = None) -> str:
+            """Return lines that give the program one site-packages folder and one start module."""
+            lines = (
+                "import os, site, sys, types\n"
+                f"site.getsitepackages = lambda: [{str(folder)!r}]\n"
+                f"sys.path.insert(0, {str(folder)!r})\n"
+                "module = types.ModuleType('_virtualenv')\n"
+                f"module.__file__ = {str(file)!r}\n"
+                "sys.modules['_virtualenv'] = module\n"
+            )
+            if link_to is not None:
+                # The same as a link from the file to another file, without a link on disk.
+                lines += (
+                    "os.path.realpath = lambda path, found=os.path.realpath: (\n"
+                    f"    {str(link_to)!r} if path == {str(file)!r} else found(path))\n"
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(expected, result.stdout)
+            return lines
+
+        loaded = "AssertionError: the command loaded _virtualenv"
+        not_a_file = "_virtualenv of the start is not a file of this environment"
+        both = dict.fromkeys(self.MODES, not_a_file)
+        cases = {
+            "a command that loads nothing": (start(module), "pass\n", {}),
+            # Only this name goes into sys.modules. No file makes a difference.
+            "a module _virtualenv.extra": (
+                start(module),
+                "import sys, types\n"
+                "extra = types.ModuleType('_virtualenv.extra')\n"
+                "extra.__file__ = __file__\n"
+                "sys.modules[extra.__name__] = extra\n",
+                dict.fromkeys(self.MODES, loaded),
+            ),
+            "another object with the name _virtualenv": (
+                start(module),
+                "import sys, types\nsys.modules['_virtualenv'] = types.ModuleType('_virtualenv')\n",
+                dict.fromkeys(self.MODES, loaded),
+            ),
+            # In the mode "kept" this import loads nothing, so only "removed" can see it.
+            "an import of _virtualenv": (
+                start(module), "import _virtualenv\n", {"removed": loaded},
+            ),
+            # In the mode "removed" this command makes no call, so only "kept" can see it.
+            "a network call only when _virtualenv is loaded": (
+                start(module),
+                "import socket, sys\n"
+                "if '_virtualenv' in sys.modules:\n"
+                "    socket.getaddrinfo('example.invalid', 80)\n",
+                {"kept": "AssertionError: network call"},
+            ),
+            # The mode must not change the place of the command in the arguments of Python.
+            "a package only when the command is the first argument": (
+                start(module),
+                "import sys\n"
+                f"sys.path.insert(0, {str(package.parent)!r})\n"
+                "if sys.orig_argv[sys.orig_argv.index('-c') + 2] == sys.argv[0]:\n"
+                "    import foo\n",
+                dict.fromkeys(self.MODES, "AssertionError: {'foo'}"),
+            ),
+            "a start module that is a link to another folder": (
+                start(module, link_to=outside), "pass\n", both),
+            "a start module in another folder": (start(outside), "pass\n", both),
+            "a start module with a file that does not exist": (
+                start(folder / "absent.py"), "pass\n", both),
+        }
+        for name, (before, text, errors) in cases.items():
+            command = str(write(root, "command.py", text))
+            for mode in self.MODES if not errors else errors:
+                with self.subTest(name=name, mode=mode):
+                    result = self.run_program(mode, command, before=before)
+                    if errors:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn(errors[mode], result.stderr.strip().splitlines()[-1])
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class BenchTests(RecallTestCase):
